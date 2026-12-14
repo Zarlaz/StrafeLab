@@ -26,12 +26,9 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Install .NET 10 WebAssembly AOT workload
-        run: dotnet workload install wasm-tools-net10
-
-      - name: Publish .NET 10 WASM Demo Parser (AOT Native Speed)
+      - name: Publish .NET 10 WASM Demo Parser
         run: |
-          dotnet publish WasmParser/cs2Analyzer.Wasm.csproj -c Release -p:EnableWasmAot=true -o wasm-out
+          dotnet publish WasmParser/cs2Analyzer.Wasm.csproj -c Release -o wasm-out
           mkdir -p Web/public/wasm
           cp -r wasm-out/wwwroot/_framework Web/public/wasm/_framework
 

@@ -307,7 +307,8 @@ public sealed class CsDemoAnalyzer
                             true,
                             firing,
                             activeWeapon,
-                            (byte)uFlags));
+                            (byte)uFlags,
+                            MathF.Round(origin.Z, 1)));
                     }
                 }
                 else if (framePlayers is not null && isPlayingTeam)
@@ -324,7 +325,8 @@ public sealed class CsDemoAnalyzer
                         false,
                         false,
                         string.Empty,
-                        0));
+                        0,
+                        MathF.Round(origin.Z, 1)));
                 }
             }
 

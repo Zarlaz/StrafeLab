@@ -1,4 +1,5 @@
 import type {
+  CalloutZoneStat,
   DuelEvent,
   FlickEvent,
   HabitLabMetrics,
@@ -10,9 +11,12 @@ import type {
   OverviewMetrics,
   ParsedPlayerInfo,
   PlayerDetailedStats,
+  ReplayBlindEvent,
+  ReplayUtilityEvent,
   ScoreBreakdown,
   SessionFatiguePoint,
   ShotEvent,
+  SideSplitStats,
   WarmupDrill,
   WeaponStatSummary
 } from '../api/client';
@@ -61,6 +65,25 @@ export function computeOverviewMetrics(
 
   const openingDuels = duels.filter((d) => d.isOpeningDuel);
   const openingWins = openingDuels.filter((d) => d.won).length;
+
+  const ctDuels = duels.filter((d) => (d.side || '').toUpperCase() === 'CT');
+  const tDuels = duels.filter((d) => (d.side || '').toUpperCase() === 'T');
+  const ctWins = ctDuels.filter((d) => d.won).length;
+  const tWins = tDuels.filter((d) => d.won).length;
+  const ctOpen = ctDuels.filter((d) => d.isOpeningDuel);
+  const tOpen = tDuels.filter((d) => d.isOpeningDuel);
+  const sideSplit: SideSplitStats = {
+    ctDuels: ctDuels.length,
+    ctWins,
+    ctWinPct: pct(ctWins, ctDuels.length),
+    ctOpenDuels: ctOpen.length,
+    ctOpenWinPct: pct(ctOpen.filter((d) => d.won).length, ctOpen.length),
+    tDuels: tDuels.length,
+    tWins,
+    tWinPct: pct(tWins, tDuels.length),
+    tOpenDuels: tOpen.length,
+    tOpenWinPct: pct(tOpen.filter((d) => d.won).length, tOpen.length)
+  };
 
   const normShots = shots.filter((s) => (s.lossStreak ?? 0) < 3);
   const tiltShots = shots.filter((s) => (s.lossStreak ?? 0) >= 3);
@@ -111,6 +134,7 @@ export function computeOverviewMetrics(
     headshotPct: hsPct,
     clutchesWon,
     multiKills,
+    sideSplit,
     tilt: {
       normalRoundsShots: normShots.length,
       tiltedRoundsShots: tiltShots.length,
@@ -621,12 +645,18 @@ export function computeRadarDuels(
   side?: string,
   openingOnly?: boolean,
   steamId?: string
-): { playedMaps: string[]; duels: DuelEvent[] } {
+): {
+  playedMaps: string[];
+  duels: DuelEvent[];
+  zones: CalloutZoneStat[];
+  utilities: ReplayUtilityEvent[];
+  blinds: ReplayBlindEvent[];
+} {
   const sid = steamId?.trim() || '';
   const targetMap = mapName.toLowerCase();
   const playedMaps = Array.from(new Set(bundles.map((b) => b.match.mapName)));
-  const duels = bundles
-    .filter((b) => b.match.mapName.toLowerCase() === targetMap)
+  const mapBundles = bundles.filter((b) => b.match.mapName.toLowerCase() === targetMap);
+  const duels = mapBundles
     .flatMap((b) => b.duels)
     .filter((d) => {
       if (sid && d.playerSteamId !== sid) return false;
@@ -634,7 +664,59 @@ export function computeRadarDuels(
       if (openingOnly && !d.isOpeningDuel) return false;
       return true;
     });
-  return { playedMaps, duels };
+
+  // Map duels to nearest callout zone
+  const meta = getMapMeta(mapName);
+  const zoneMap = new Map<string, { duels: number; wins: number; losses: number; openingDuels: number }>();
+  if (meta.callouts.length > 0) {
+    for (const d of duels) {
+      let bestName = meta.callouts[0].name;
+      let bestDist2 = Infinity;
+      for (const c of meta.callouts) {
+        const dx = d.playerX - c.worldX;
+        const dy = d.playerY - c.worldY;
+        const dist2 = dx * dx + dy * dy;
+        if (dist2 < bestDist2) {
+          bestDist2 = dist2;
+          bestName = c.name;
+        }
+      }
+      const cur = zoneMap.get(bestName) ?? { duels: 0, wins: 0, losses: 0, openingDuels: 0 };
+      cur.duels++;
+      if (d.won) cur.wins++;
+      else cur.losses++;
+      if (d.isOpeningDuel) cur.openingDuels++;
+      zoneMap.set(bestName, cur);
+    }
+  }
+  const zones: CalloutZoneStat[] = Array.from(zoneMap.entries())
+    .map(([callout, z]) => ({
+      callout,
+      duels: z.duels,
+      wins: z.wins,
+      losses: z.losses,
+      winratePct: pct(z.wins, z.duels),
+      openingDuels: z.openingDuels
+    }))
+    .sort((a, b) => b.duels - a.duels);
+
+  const sideByte = side?.toUpperCase() === 'CT' ? 3 : side?.toUpperCase() === 'T' ? 2 : 0;
+  const utilities = mapBundles
+    .flatMap((b) => b.replayUtilities)
+    .filter((u) => {
+      if (sid && u.throwerSteamId !== sid) return false;
+      if (sideByte && u.side !== sideByte) return false;
+      return true;
+    });
+
+  const blinds = mapBundles
+    .flatMap((b) => b.replayBlinds)
+    .filter((bl) => {
+      if (sid && bl.attackerSteamId !== sid) return false;
+      return true;
+    });
+
+  return { playedMaps, duels, zones, utilities, blinds };
 }
 
 export function normalizeRawBundle(raw: any): { bundle: Omit<StoredMatchBundle, 'id'>; voiceBlobs: Map<number, Blob> } {
@@ -885,6 +967,8 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
     const replayRounds: StoredMatchBundle['replayRounds'] = [];
     const timelineEvents: StoredMatchBundle['timelineEvents'] = [];
     const roundHabits: StoredMatchBundle['roundHabits'] = [];
+    const replayUtilities: StoredMatchBundle['replayUtilities'] = [];
+    const replayBlinds: StoredMatchBundle['replayBlinds'] = [];
     const roundWinners: Record<string, number> = {};
 
     const killsByPlayer = new Map<string, number>();
@@ -1113,6 +1197,42 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
         isOpeningDuel: true,
         summary: `${killer.name} killed ${victim.name} (${kWeapon.replace('weapon_', '')})`
       });
+
+      // Sample smoke, flash, and molotov per round for Utility Radar & 2D Replay
+      const utilThrower = roster[r % roster.length];
+      const utilSpawn = utilThrower.side === 3 ? ctSpawn : tSpawn;
+      const utilMidX = (utilSpawn.worldX + execSite.worldX) * 0.5 + (rand() - 0.5) * 180;
+      const utilMidY = (utilSpawn.worldY + execSite.worldY) * 0.5 + (rand() - 0.5) * 180;
+      const utilTypes = ['Smoke', 'Flashbang', 'Molotov', 'HeGrenade'] as const;
+      const uType = utilTypes[r % utilTypes.length];
+      replayUtilities.push({
+        id: r * 2 - 1,
+        round: r,
+        startTick: startTick + 560,
+        endTick: startTick + (uType === 'Smoke' ? 1680 : uType === 'Molotov' ? 1010 : 720),
+        utilityType: uType,
+        throwerSteamId: utilThrower.steamId,
+        throwerName: utilThrower.name,
+        side: utilThrower.side,
+        throwX: utilMidX,
+        throwY: utilMidY,
+        landX: execSite.worldX + (rand() - 0.5) * 220,
+        landY: execSite.worldY + (rand() - 0.5) * 220
+      });
+      if (uType === 'Flashbang') {
+        const flashVictim = roster[utilThrower.side === 3 ? 5 + (r % 5) : r % 5];
+        replayBlinds.push({
+          id: r,
+          round: r,
+          victimSteamId: flashVictim.steamId,
+          victimName: flashVictim.name,
+          attackerSteamId: utilThrower.steamId,
+          attackerName: utilThrower.name,
+          startTick: startTick + 640,
+          endTick: startTick + 780,
+          durationSec: 2.1
+        });
+      }
     }
 
     const playedAt = new Date(Date.now() - (mIdx + 1) * 86400 * 1000).toISOString();
@@ -1163,8 +1283,8 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
       duels,
       replayRounds,
       timelineEvents,
-      replayUtilities: [],
-      replayBlinds: [],
+      replayUtilities,
+      replayBlinds,
       chatMessages: [],
       voiceSegments: [],
       roundHabits,
@@ -1174,10 +1294,15 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
 }
 
 export function buildMatchSummary(bundle: StoredMatchBundle, bookmarks: MatchBookmark[]) {
+  const rounds = bundle.replayRoundNumbers?.length
+    ? bundle.replayRoundNumbers
+    : bundle.replayRounds.length > 0
+      ? bundle.replayRounds.map((r) => r.round)
+      : Object.keys(bundle.roundWinners).map(Number).filter((n) => !Number.isNaN(n)).sort((a, b) => a - b);
   return {
     match: bundle.match,
     map: getMapMeta(bundle.match.mapName),
-    rounds: bundle.replayRounds.map((r) => r.round),
+    rounds,
     winners: bundle.roundWinners,
     scoreboard: computeScoreboard([bundle], bundle.id),
     highlights: computeHighlights([bundle], undefined, 25),

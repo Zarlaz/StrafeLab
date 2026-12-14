@@ -1,6 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Flame, MapPin, Play, Target } from 'lucide-react';
-import { api, DuelEvent, MapMetadata, radarImageUrl, shortWeaponTag, worldToRadar } from '../api/client';
+import { Check, Download, Flame, MapPin, Play, Sparkles, Target, Terminal } from 'lucide-react';
+import {
+  api,
+  CalloutZoneStat,
+  DuelEvent,
+  MapMetadata,
+  radarImageUrl,
+  ReplayBlindEvent,
+  ReplayUtilityEvent,
+  shortWeaponTag,
+  worldToRadar
+} from '../api/client';
 import { ErrorBanner } from '../components/PageFeedback';
 
 interface Props {
@@ -9,8 +19,9 @@ interface Props {
   onOpenReplay: (matchId: number, round?: number, tick?: number) => void;
 }
 
-type ViewMode = 'duels' | 'heatmap';
+type ViewMode = 'duels' | 'heatmap' | 'utility';
 type OutcomeFilter = 'all' | 'won' | 'lost';
+type UtilFilter = 'all' | 'Smoke' | 'Flashbang' | 'Molotov' | 'HeGrenade';
 
 export default function RadarPage({ steamId, refreshKey, onOpenReplay }: Props) {
   const [maps, setMaps] = useState<MapMetadata[]>([]);
@@ -20,10 +31,15 @@ export default function RadarPage({ steamId, refreshKey, onOpenReplay }: Props) 
   const [viewMode, setViewMode] = useState<ViewMode>('duels');
   const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>('all');
   const [weaponFilter, setWeaponFilter] = useState('');
+  const [utilFilter, setUtilFilter] = useState<UtilFilter>('all');
   const [showCallouts, setShowCallouts] = useState(true);
   const [mapMeta, setMapMeta] = useState<MapMetadata | null>(null);
   const [duels, setDuels] = useState<DuelEvent[]>([]);
+  const [zones, setZones] = useState<CalloutZoneStat[]>([]);
+  const [utilities, setUtilities] = useState<ReplayUtilityEvent[]>([]);
+  const [blinds, setBlinds] = useState<ReplayBlindEvent[]>([]);
   const [selectedDuel, setSelectedDuel] = useState<DuelEvent | null>(null);
+  const [copiedTick, setCopiedTick] = useState(false);
   const [error, setError] = useState('');
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -38,9 +54,20 @@ export default function RadarPage({ steamId, refreshKey, onOpenReplay }: Props) 
       .then((d) => {
         setMapMeta(d.map);
         setDuels(d.duels);
+        setZones(d.zones ?? []);
+        setUtilities(d.utilities ?? []);
+        setBlinds(d.blinds ?? []);
       })
       .catch((e) => setError(e?.message || 'Failed to load radar duels'));
   }, [selectedMap, side, openingOnly, steamId, refreshKey]);
+
+  const filteredUtilities = useMemo(() => {
+    return utilities.filter((u) => {
+      if (u.utilityType === 'Bomb') return false;
+      if (utilFilter !== 'all' && u.utilityType !== utilFilter) return false;
+      return true;
+    });
+  }, [utilities, utilFilter]);
 
   const weapons = useMemo(() => {
     const set = new Set<string>();
@@ -76,7 +103,46 @@ export default function RadarPage({ steamId, refreshKey, onOpenReplay }: Props) 
         ctx.drawImage(img, 0, 0, 1024, 1024);
       }
 
-      if (viewMode === 'heatmap') {
+      if (viewMode === 'utility') {
+        for (const u of filteredUtilities) {
+          const [tx, ty] = worldToRadar(mapMeta, u.throwX, u.throwY, 1024);
+          const [lx, ly] = worldToRadar(mapMeta, u.landX, u.landY, 1024);
+          const style =
+            u.utilityType === 'Smoke'
+              ? { line: 'rgba(148, 163, 184, 0.55)', fill: 'rgba(203, 213, 225, 0.28)', stroke: 'rgba(226, 232, 240, 0.85)', r: 22 }
+              : u.utilityType === 'Molotov'
+                ? { line: 'rgba(249, 115, 22, 0.55)', fill: 'rgba(249, 115, 22, 0.28)', stroke: 'rgba(251, 146, 60, 0.9)', r: 19 }
+                : u.utilityType === 'Flashbang'
+                  ? { line: 'rgba(250, 204, 21, 0.5)', fill: 'rgba(253, 224, 71, 0.32)', stroke: 'rgba(254, 240, 138, 0.95)', r: 12 }
+                  : { line: 'rgba(239, 68, 68, 0.55)', fill: 'rgba(239, 68, 68, 0.28)', stroke: 'rgba(248, 113, 113, 0.9)', r: 16 };
+
+          ctx.save();
+          ctx.setLineDash([6, 5]);
+          ctx.strokeStyle = style.line;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(tx, ty);
+          ctx.lineTo(lx, ly);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Throw origin dot
+          ctx.fillStyle = u.side === 3 ? '#38bdf8' : '#f59e0b';
+          ctx.beginPath();
+          ctx.arc(tx, ty, 4, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Landing impact zone
+          ctx.fillStyle = style.fill;
+          ctx.strokeStyle = style.stroke;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(lx, ly, style.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+      } else if (viewMode === 'heatmap') {
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
         for (const d of filteredDuels) {
@@ -147,7 +213,7 @@ export default function RadarPage({ steamId, refreshKey, onOpenReplay }: Props) 
 
     img.onload = draw;
     draw();
-  }, [mapMeta, filteredDuels, viewMode, showCallouts, selectedDuel]);
+  }, [mapMeta, filteredDuels, filteredUtilities, viewMode, showCallouts, selectedDuel]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!canvasRef.current || !mapMeta) return;
@@ -213,6 +279,14 @@ export default function RadarPage({ steamId, refreshKey, onOpenReplay }: Props) 
             >
               <Flame className="h-3.5 w-3.5" /> Heatmap
             </button>
+            <button
+              onClick={() => setViewMode('utility')}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+                viewMode === 'utility' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" /> Utility
+            </button>
           </div>
 
           <select
@@ -225,31 +299,47 @@ export default function RadarPage({ steamId, refreshKey, onOpenReplay }: Props) 
             <option value="T">T Side</option>
           </select>
 
-          <select
-            value={outcomeFilter}
-            onChange={(e) => setOutcomeFilter(e.target.value as OutcomeFilter)}
-            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
-          >
-            <option value="all">All Outcomes</option>
-            <option value="won">Won Duels Only</option>
-            <option value="lost">Lost Duels Only</option>
-          </select>
+          {viewMode === 'utility' ? (
+            <select
+              value={utilFilter}
+              onChange={(e) => setUtilFilter(e.target.value as UtilFilter)}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+            >
+              <option value="all">All Utility ({utilities.filter((u) => u.utilityType !== 'Bomb').length})</option>
+              <option value="Smoke">Smokes</option>
+              <option value="Flashbang">Flashbangs</option>
+              <option value="Molotov">Molotovs / Incendiary</option>
+              <option value="HeGrenade">HE Grenades</option>
+            </select>
+          ) : (
+            <>
+              <select
+                value={outcomeFilter}
+                onChange={(e) => setOutcomeFilter(e.target.value as OutcomeFilter)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+              >
+                <option value="all">All Outcomes</option>
+                <option value="won">Won Duels Only</option>
+                <option value="lost">Lost Duels Only</option>
+              </select>
 
-          <select
-            value={weaponFilter}
-            onChange={(e) => setWeaponFilter(e.target.value)}
-            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
-          >
-            <option value="">All Weapons</option>
-            {weapons.map((w) => (
-              <option key={w} value={w}>{shortWeaponTag(w)}</option>
-            ))}
-          </select>
+              <select
+                value={weaponFilter}
+                onChange={(e) => setWeaponFilter(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+              >
+                <option value="">All Weapons</option>
+                {weapons.map((w) => (
+                  <option key={w} value={w}>{shortWeaponTag(w)}</option>
+                ))}
+              </select>
 
-          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
-            <input type="checkbox" checked={openingOnly} onChange={(e) => setOpeningOnly(e.target.checked)} />
-            Opening Only
-          </label>
+              <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
+                <input type="checkbox" checked={openingOnly} onChange={(e) => setOpeningOnly(e.target.checked)} />
+                Opening Only
+              </label>
+            </>
+          )}
 
           <button
             onClick={() => setShowCallouts((s) => !s)}
@@ -264,9 +354,15 @@ export default function RadarPage({ steamId, refreshKey, onOpenReplay }: Props) 
         </div>
 
         <div className="flex items-center gap-3 text-xs">
-          <span className="font-mono text-slate-300">
-            {filteredDuels.length} duels • <b className="text-emerald-400">{wr.toFixed(2)}% WR</b>
-          </span>
+          {viewMode === 'utility' ? (
+            <span className="font-mono text-slate-300">
+              {filteredUtilities.length} utility throws • <b className="text-amber-300">{blinds.length} blinds</b>
+            </span>
+          ) : (
+            <span className="font-mono text-slate-300">
+              {filteredDuels.length} duels • <b className="text-emerald-400">{wr.toFixed(2)}% WR</b>
+            </span>
+          )}
           <button
             onClick={exportPng}
             className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-slate-200 hover:bg-slate-700"
@@ -276,42 +372,136 @@ export default function RadarPage({ steamId, refreshKey, onOpenReplay }: Props) 
         </div>
       </div>
 
-      <div className="relative flex justify-center rounded-xl border border-slate-800 bg-slate-950 p-3">
-        <canvas
-          ref={canvasRef}
-          width={1024}
-          height={1024}
-          onClick={handleCanvasClick}
-          className="aspect-square max-h-[72vh] w-auto max-w-full cursor-crosshair rounded-lg"
-        />
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1fr_290px]">
+        <div className="relative flex justify-center rounded-xl border border-slate-800 bg-slate-950 p-3">
+          <canvas
+            ref={canvasRef}
+            width={1024}
+            height={1024}
+            onClick={viewMode === 'utility' ? undefined : handleCanvasClick}
+            className="aspect-square max-h-[72vh] w-auto max-w-full cursor-crosshair rounded-lg"
+          />
 
-        {selectedDuel && (
-          <div className="absolute bottom-3 left-3 right-3 rounded-xl border border-sky-500/40 bg-slate-900/95 p-3.5 text-xs shadow-2xl backdrop-blur sm:bottom-5 sm:left-auto sm:right-5 sm:w-64">
-            <div className="flex items-center justify-between">
-              <span className={`rounded px-1.5 py-0.5 font-bold ${selectedDuel.won ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}`}>
-                {selectedDuel.won ? 'WON DUEL' : 'LOST DUEL'}
-              </span>
-              <button onClick={() => setSelectedDuel(null)} className="text-slate-400 hover:text-white">✕</button>
-            </div>
-            <div className="mt-2 space-y-1 text-slate-300">
-              <div>Round <b className="text-white">{selectedDuel.round}</b> • Side <b className="text-white">{selectedDuel.side}</b></div>
-              <div>Weapon: <b className="font-mono text-sky-300">{shortWeaponTag(selectedDuel.weapon)}</b></div>
-              {selectedDuel.isOpeningDuel && (
-                <div className="inline-block rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-bold text-violet-300">
-                  Opening Duel
+          {selectedDuel && viewMode !== 'utility' && (
+            <div className="absolute bottom-3 left-3 right-3 rounded-xl border border-sky-500/40 bg-slate-900/95 p-3.5 text-xs shadow-2xl backdrop-blur sm:bottom-5 sm:left-auto sm:right-5 sm:w-64">
+              <div className="flex items-center justify-between">
+                <span className={`rounded px-1.5 py-0.5 font-bold ${selectedDuel.won ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}`}>
+                  {selectedDuel.won ? 'WON DUEL' : 'LOST DUEL'}
+                </span>
+                <button onClick={() => setSelectedDuel(null)} className="text-slate-400 hover:text-white">✕</button>
+              </div>
+              <div className="mt-2 space-y-1 text-slate-300">
+                <div>Round <b className="text-white">{selectedDuel.round}</b> • Side <b className="text-white">{selectedDuel.side}</b></div>
+                <div>Weapon: <b className="font-mono text-sky-300">{shortWeaponTag(selectedDuel.weapon)}</b></div>
+                {selectedDuel.isOpeningDuel && (
+                  <div className="inline-block rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-bold text-violet-300">
+                    Opening Duel
+                  </div>
+                )}
+              </div>
+              {selectedDuel.matchId > 0 && (
+                <div className="mt-3 flex gap-1.5">
+                  <button
+                    onClick={() => onOpenReplay(selectedDuel.matchId, selectedDuel.round, Math.max(0, selectedDuel.tick - 96))}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-sky-500 py-1.5 font-semibold text-slate-950 hover:bg-sky-400"
+                  >
+                    <Play className="h-3.5 w-3.5" /> 2D Replay
+                  </button>
+                  <button
+                    onClick={() => {
+                      const t = Math.max(0, Math.round(selectedDuel.tick - 96));
+                      navigator.clipboard?.writeText(`demo_gototick ${t}`).catch(() => {});
+                      setCopiedTick(true);
+                      setTimeout(() => setCopiedTick(false), 1800);
+                    }}
+                    title="Copy CS2 console command (demo_gototick)"
+                    className="flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-slate-200 hover:bg-slate-700"
+                  >
+                    {copiedTick ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Terminal className="h-3.5 w-3.5" />}
+                  </button>
                 </div>
               )}
             </div>
-            {selectedDuel.matchId > 0 && (
-              <button
-                onClick={() => onOpenReplay(selectedDuel.matchId, selectedDuel.round, Math.max(0, selectedDuel.tick - 96))}
-                className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-500 py-1.5 font-semibold text-slate-950 hover:bg-sky-400"
-              >
-                <Play className="h-3.5 w-3.5" /> Watch in 2D Replay
-              </button>
-            )}
-          </div>
-        )}
+          )}
+        </div>
+
+        {/* Side Panel: Callout Zone Performance or Utility Summary */}
+        <div className="flex flex-col rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+          {viewMode === 'utility' ? (
+            <>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-300">Utility Lineup Summary</h3>
+              <p className="mt-0.5 text-[11px] text-slate-400">
+                Dashed lines show throw-to-land trajectory (blue = CT, amber = T).
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                {(['Smoke', 'Flashbang', 'Molotov', 'HeGrenade'] as const).map((t) => {
+                  const cnt = utilities.filter((u) => u.utilityType === t).length;
+                  const label = t === 'Flashbang' ? 'Flashes' : t === 'HeGrenade' ? 'HE Nades' : `${t}s`;
+                  return (
+                    <button
+                      key={t}
+                      onClick={() => setUtilFilter(utilFilter === t ? 'all' : t)}
+                      className={`rounded-lg border p-2.5 text-left transition ${
+                        utilFilter === t
+                          ? 'border-emerald-500/60 bg-emerald-500/15'
+                          : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-[10.5px] text-slate-400">{label}</div>
+                      <div className="mt-0.5 font-mono text-base font-bold text-white">{cnt}</div>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs">
+                <div className="text-[11px] text-slate-400">Flash Impact on {mapMeta?.displayName}</div>
+                <div className="mt-1 font-mono text-sm font-bold text-amber-300">
+                  {blinds.length} blinds •{' '}
+                  {blinds.length > 0
+                    ? `${(blinds.reduce((a, b) => a + b.durationSec, 0) / blinds.length).toFixed(2)}s avg`
+                    : '0.00s avg'}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-sky-300">Callout Zone Performance</h3>
+              <p className="mt-0.5 text-[11px] text-slate-400">
+                Duel winrate grouped by nearest map callout.
+              </p>
+              <div className="mt-3 max-h-[60vh] space-y-1.5 overflow-y-auto pr-1 text-xs">
+                {zones.map((z) => (
+                  <div
+                    key={z.callout}
+                    className="flex items-center justify-between rounded-lg bg-slate-950/70 px-2.5 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold text-white">{z.callout}</div>
+                      <div className="text-[10.5px] text-slate-400">
+                        {z.wins}W-{z.losses}L ({z.duels})
+                        {z.openingDuels > 0 && ` • ${z.openingDuels} open`}
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] font-bold ${
+                        z.winratePct >= 55
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : z.winratePct < 45
+                            ? 'bg-red-500/15 text-red-300'
+                            : 'bg-amber-500/15 text-amber-300'
+                      }`}
+                    >
+                      {z.winratePct.toFixed(1)}%
+                    </span>
+                  </div>
+                ))}
+                {zones.length === 0 && (
+                  <div className="py-4 text-center text-[11px] text-slate-500">No duels recorded on this map yet.</div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

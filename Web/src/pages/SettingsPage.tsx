@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FolderOpen, Save, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import { Download, FolderOpen, HardDrive, Save, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { api, ParsedPlayerInfo } from '../api/client';
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val.toFixed(idx >= 2 ? 2 : 0)} ${units[idx]}`;
+}
 
 export default function SettingsPage({
   players,
@@ -14,16 +26,23 @@ export default function SettingsPage({
   onImportDemos?: (files: File[]) => void;
 }) {
   const [steamId, setSteamId] = useState('');
+  const [skipExisting, setSkipExisting] = useState(true);
+  const [storage, setStorage] = useState<{ usageBytes: number; quotaBytes: number; matchCount: number } | null>(null);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const backupInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
 
+  const refreshStorage = () => {
+    api.storageEstimate().then(setStorage).catch(() => {});
+  };
+
   useEffect(() => {
     api.settings()
       .then((s) => setSteamId(s.steamId))
       .catch((e) => setErr(e?.message || 'Failed to load settings'));
-  }, []);
+    refreshStorage();
+  }, [players.length]);
 
   const save = async () => {
     setErr('');
@@ -34,6 +53,31 @@ export default function SettingsPage({
     } catch (e: any) {
       setErr(e?.message || 'Failed to save settings');
     }
+  };
+
+  const dispatchFolderDemos = async (demFiles: File[]) => {
+    if (demFiles.length === 0) {
+      setMsg('No .dem files found in the selected folder.');
+      return;
+    }
+    if (skipExisting) {
+      const existing = await api.existingFileNames();
+      const fresh = demFiles.filter((f) => !existing.has(f.name.toLowerCase()));
+      const skipped = demFiles.length - fresh.length;
+      if (fresh.length === 0) {
+        setMsg(`All ${demFiles.length} .dem file(s) in that folder are already imported!`);
+        return;
+      }
+      setMsg(
+        skipped > 0
+          ? `Found ${demFiles.length} .dem file(s) — skipped ${skipped} already imported, parsing ${fresh.length} new in worker...`
+          : `Found ${fresh.length} new .dem file(s) — parsing in background worker...`
+      );
+      onImportDemos?.(fresh);
+      return;
+    }
+    setMsg(`Found ${demFiles.length} .dem file(s) — parsing in background worker...`);
+    onImportDemos?.(demFiles);
   };
 
   const scanLocalFolder = async () => {
@@ -48,12 +92,7 @@ export default function SettingsPage({
             demFiles.push(await entry.getFile());
           }
         }
-        if (demFiles.length === 0) {
-          setMsg('No .dem files found in the selected folder.');
-          return;
-        }
-        setMsg(`Found ${demFiles.length} .dem file(s) — importing in browser WASM...`);
-        onImportDemos?.(demFiles);
+        await dispatchFolderDemos(demFiles);
         return;
       } catch (e: any) {
         if (e?.name === 'AbortError') return;
@@ -148,8 +187,7 @@ export default function SettingsPage({
           onChange={(e) => {
             if (e.target.files?.length) {
               const dems = Array.from(e.target.files).filter((f) => f.name.toLowerCase().endsWith('.dem'));
-              if (dems.length > 0) onImportDemos?.(dems);
-              else setMsg('No .dem files found in that folder.');
+              void dispatchFolderDemos(dems);
             }
             e.target.value = '';
           }}
@@ -165,6 +203,16 @@ export default function SettingsPage({
             e.target.value = '';
           }}
         />
+
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+          <input
+            type="checkbox"
+            checked={skipExisting}
+            onChange={(e) => setSkipExisting(e.target.checked)}
+            className="accent-emerald-500"
+          />
+          Skip already-imported demos when scanning a folder (incremental sync)
+        </label>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
@@ -199,6 +247,36 @@ export default function SettingsPage({
         {msg && <div className="rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">{msg}</div>}
         {err && <div className="rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-300">{err}</div>}
       </div>
+
+      {/* Browser Storage Meter */}
+      {storage && (
+        <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <HardDrive className="h-4 w-4 text-sky-400" />
+              Local Browser Storage (IndexedDB)
+            </div>
+            <span className="font-mono text-xs text-slate-300">
+              {storage.matchCount} {storage.matchCount === 1 ? 'match' : 'matches'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>Used: <strong className="text-slate-200">{formatBytes(storage.usageBytes)}</strong></span>
+            <span>Quota: <strong className="text-slate-200">{storage.quotaBytes > 0 ? formatBytes(storage.quotaBytes) : 'Dynamic'}</strong></span>
+          </div>
+          {storage.quotaBytes > 0 && (
+            <div className="h-2 overflow-hidden rounded-full bg-slate-800">
+              <div
+                className="h-full bg-sky-500 transition-all"
+                style={{ width: `${Math.min(100, Math.max(1, (storage.usageBytes / storage.quotaBytes) * 100))}%` }}
+              />
+            </div>
+          )}
+          <div className="text-[11px] text-slate-500">
+            Replay frames are stored lazily in a separate object store so analytics stay fast even with large match libraries.
+          </div>
+        </div>
+      )}
     </div>
   );
 }

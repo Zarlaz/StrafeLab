@@ -59,6 +59,28 @@ export interface TiltComparison {
   tiltedOpeningWinPct: number;
 }
 
+export interface SideSplitStats {
+  ctDuels: number;
+  ctWins: number;
+  ctWinPct: number;
+  ctOpenDuels: number;
+  ctOpenWinPct: number;
+  tDuels: number;
+  tWins: number;
+  tWinPct: number;
+  tOpenDuels: number;
+  tOpenWinPct: number;
+}
+
+export interface CalloutZoneStat {
+  callout: string;
+  duels: number;
+  wins: number;
+  losses: number;
+  winratePct: number;
+  openingDuels: number;
+}
+
 export interface OverviewMetrics {
   totalMatches: number;
   totalFirstShots: number;
@@ -75,6 +97,7 @@ export interface OverviewMetrics {
   headshotPct?: number;
   clutchesWon?: number;
   multiKills?: number;
+  sideSplit?: SideSplitStats;
   tilt: TiltComparison;
 }
 
@@ -281,6 +304,7 @@ export interface ReplayPlayerState {
   side: number;
   posX: number;
   posY: number;
+  posZ?: number;
   yaw: number;
   health: number;
   isAlive: boolean;
@@ -406,6 +430,91 @@ export interface StatDefinition {
 type ProgressListener = (ev: ParseProgressEvent) => void;
 const progressListeners = new Set<ProgressListener>();
 let wasmBridgePromise: Promise<any> | null = null;
+let wasmWorker: Worker | null = null;
+let workerDisabled = false;
+let workerJobSeq = 1;
+
+function resolveDotnetUrl(): string {
+  const base = import.meta.env.BASE_URL || './';
+  const normalized = base.endsWith('/') ? base : `${base}/`;
+  return new URL(`${normalized}wasm/_framework/dotnet.js`, window.location.href).href;
+}
+
+function parseDemoInWorker(
+  buffer: ArrayBuffer,
+  fileName: string,
+  lastModified: number,
+  preferredSteamId: string,
+  decodeVoiceAudio: boolean
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (workerDisabled || typeof Worker === 'undefined') {
+      reject(new Error('WORKER_UNAVAILABLE'));
+      return;
+    }
+
+    try {
+      if (!wasmWorker) {
+        wasmWorker = new Worker(new URL('../workers/wasmParserWorker.ts', import.meta.url), {
+          type: 'module'
+        });
+      }
+    } catch {
+      workerDisabled = true;
+      reject(new Error('WORKER_UNAVAILABLE'));
+      return;
+    }
+
+    const jobId = workerJobSeq++;
+    const worker = wasmWorker;
+
+    const cleanup = () => {
+      worker.removeEventListener('message', onMessage);
+      worker.removeEventListener('error', onError);
+    };
+
+    const onMessage = (ev: MessageEvent<any>) => {
+      const data = ev.data;
+      if (!data || data.id !== jobId) return;
+      if (data.type === 'progress') {
+        emitProgress(data.fileName || fileName, data.pct, `Parsing in background worker (${Number(data.pct).toFixed(2)}%)`);
+      } else if (data.type === 'stage') {
+        emitProgress(data.fileName || fileName, data.pct, data.stage);
+      } else if (data.type === 'result') {
+        cleanup();
+        resolve(data.json);
+      } else if (data.type === 'error') {
+        cleanup();
+        reject(new Error(data.message || 'Worker parse failed'));
+      }
+    };
+
+    const onError = (err: ErrorEvent) => {
+      cleanup();
+      worker.terminate();
+      wasmWorker = null;
+      workerDisabled = true;
+      reject(new Error(err.message || 'WORKER_UNAVAILABLE'));
+    };
+
+    worker.addEventListener('message', onMessage);
+    worker.addEventListener('error', onError);
+
+    worker.postMessage(
+      {
+        type: 'parse',
+        id: jobId,
+        dotnetUrl: resolveDotnetUrl(),
+        buffer,
+        fileName,
+        lastModified,
+        preferredSteamId,
+        decodeVoiceAudio
+      },
+      [buffer]
+    );
+  });
+}
 
 function emitProgress(fileName: string, progressPct: number, stage: string) {
   const payload: ParseProgressEvent = {
@@ -551,30 +660,46 @@ export const api = {
   radar: async (mapName: string, side?: string, openingOnly?: boolean, steamId?: string) => {
     const bundles = await localDb.getAllMatches();
     const map = getMapMeta(mapName);
-    const { playedMaps, duels } = computeRadarDuels(bundles, map.mapName, side, openingOnly, steamId);
-    return { map, playedMaps, duels };
+    const { playedMaps, duels, zones, utilities, blinds } = computeRadarDuels(
+      bundles,
+      map.mapName,
+      side,
+      openingOnly,
+      steamId
+    );
+    return { map, playedMaps, duels, zones, utilities, blinds };
   },
 
   replayMeta: async (matchId: number) => {
     const bundle = await localDb.getMatch(matchId);
     if (!bundle) throw new Error('Match not found.');
     const bookmarks = await localDb.getBookmarks(matchId);
+    let rounds = bundle.replayRoundNumbers?.length
+      ? bundle.replayRoundNumbers
+      : bundle.replayRounds.map((r) => r.round);
+    if (rounds.length === 0) {
+      const rr = await localDb.getReplayRounds(matchId);
+      rounds = rr.map((r) => r.round);
+    }
     return {
       match: bundle.match,
       map: getMapMeta(bundle.match.mapName),
-      rounds: bundle.replayRounds.map((r) => r.round),
+      rounds,
       winners: bundle.roundWinners,
       bookmarks
     };
   },
 
   replayRound: async (matchId: number, round: number) => {
-    const bundle = await localDb.getMatch(matchId);
+    const [bundle, roundData] = await Promise.all([
+      localDb.getMatch(matchId),
+      localDb.getReplayRound(matchId, round)
+    ]);
     if (!bundle) {
       return { roundData: null, events: [], utilities: [], blinds: [], chats: [], voices: [] };
     }
     return {
-      roundData: bundle.replayRounds.find((r) => r.round === round) ?? null,
+      roundData,
       events: bundle.timelineEvents.filter((e) => e.round === round),
       utilities: bundle.replayUtilities.filter((u) => u.round === round),
       blinds: bundle.replayBlinds.filter((b) => b.round === round),
@@ -652,20 +777,55 @@ export const api = {
     return { cleared: true };
   },
 
+  existingFileNames: async (): Promise<Set<string>> => {
+    return localDb.getExistingFileNames();
+  },
+
+  storageEstimate: async (): Promise<{ usageBytes: number; quotaBytes: number; matchCount: number }> => {
+    const matches = await localDb.getAllMatches();
+    let usageBytes = 0;
+    let quotaBytes = 0;
+    try {
+      if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+        const est = await navigator.storage.estimate();
+        usageBytes = est.usage ?? 0;
+        quotaBytes = est.quota ?? 0;
+      }
+    } catch {
+      // ignore unsupported storage estimate
+    }
+    return { usageBytes, quotaBytes, matchCount: matches.length };
+  },
+
   uploadDemo: async (file: File, decodeVoiceAudio = false) => {
     const preferredSteamId = await localDb.getSetting('PrimarySteamId');
-    emitProgress(file.name, 4, 'Loading .NET WASM runtime...');
-    const bridge = await getWasmBridge();
-    emitProgress(file.name, 8, 'Reading .dem file...');
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    emitProgress(file.name, 10, 'Parsing CS2 demo...');
-    const json: string = await bridge.ParseDemoAsync(
-      bytes,
-      file.name,
-      file.lastModified || Date.now(),
-      preferredSteamId || '',
-      decodeVoiceAudio
-    );
+    emitProgress(file.name, 4, 'Reading .dem file...');
+    const arrayBuffer = await file.arrayBuffer();
+    const lastModified = file.lastModified || Date.now();
+
+    let json: string;
+    try {
+      // Clone slice only if we might need a fallback; try zero-copy worker first
+      const workerCopy = arrayBuffer.slice(0);
+      json = await parseDemoInWorker(workerCopy, file.name, lastModified, preferredSteamId || '', decodeVoiceAudio);
+    } catch (workerErr: any) {
+      // Fall back to main-thread WASM bridge if Web Worker is unavailable or blocked
+      if (workerErr?.message === 'WORKER_UNAVAILABLE' || workerDisabled) {
+        emitProgress(file.name, 6, 'Loading .NET WASM runtime...');
+        const bridge = await getWasmBridge();
+        emitProgress(file.name, 10, 'Parsing CS2 demo...');
+        json = await bridge.ParseDemoAsync(
+          new Uint8Array(arrayBuffer),
+          file.name,
+          lastModified,
+          preferredSteamId || '',
+          decodeVoiceAudio
+        );
+      } else {
+        throw workerErr;
+      }
+    }
+
     emitProgress(file.name, 97, 'Saving match to IndexedDB...');
     const raw = JSON.parse(json);
     const { bundle, voiceBlobs } = normalizeRawBundle(raw);

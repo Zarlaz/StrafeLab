@@ -56,6 +56,7 @@ export interface StoredMatchBundle {
   flicks: StoredFlick[];
   duels: StoredDuel[];
   replayRounds: ReplayRoundData[];
+  replayRoundNumbers?: number[];
   timelineEvents: MatchTimelineEvent[];
   replayUtilities: ReplayUtilityEvent[];
   replayBlinds: ReplayBlindEvent[];
@@ -66,7 +67,7 @@ export interface StoredMatchBundle {
 }
 
 const DB_NAME = 'cs2analyzer_stateless_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -79,6 +80,9 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains('matches')) {
         const s = db.createObjectStore('matches', { keyPath: 'id' });
         s.createIndex('fileHash', 'match.fileHash', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('replayData')) {
+        db.createObjectStore('replayData', { keyPath: 'matchId' });
       }
       if (!db.objectStoreNames.contains('voiceBlobs')) {
         db.createObjectStore('voiceBlobs', { keyPath: 'key' });
@@ -122,13 +126,44 @@ export const localDb = {
     return txReq<StoredMatchBundle | undefined>(tx.objectStore('matches').get(id));
   },
 
+  async getReplayRounds(matchId: number): Promise<ReplayRoundData[]> {
+    const db = await openDb();
+    const tx = db.transaction(['replayData', 'matches'], 'readonly');
+    const rec = await txReq<{ matchId: number; replayRounds: ReplayRoundData[] } | undefined>(
+      tx.objectStore('replayData').get(matchId)
+    );
+    if (rec?.replayRounds) return rec.replayRounds;
+    // Backwards compatibility with v1 records stored inline on matches
+    const m = await txReq<StoredMatchBundle | undefined>(tx.objectStore('matches').get(matchId));
+    return m?.replayRounds ?? [];
+  },
+
+  async getReplayRound(matchId: number, round: number): Promise<ReplayRoundData | null> {
+    const rounds = await this.getReplayRounds(matchId);
+    return rounds.find((r) => r.round === round) ?? null;
+  },
+
+  async hasMatchByFileHash(fileHash: string): Promise<boolean> {
+    if (!fileHash) return false;
+    const db = await openDb();
+    const tx = db.transaction('matches', 'readonly');
+    const key = await txReq<IDBValidKey | undefined>(tx.objectStore('matches').index('fileHash').getKey(fileHash));
+    return key !== undefined;
+  },
+
+  async getExistingFileNames(): Promise<Set<string>> {
+    const all = await this.getAllMatches();
+    return new Set(all.map((b) => b.match.fileName.toLowerCase()));
+  },
+
   async saveMatchBundle(
     bundle: Omit<StoredMatchBundle, 'id'>,
     voiceBlobs?: Map<number, Blob>
   ): Promise<number> {
     const db = await openDb();
-    const tx = db.transaction(['matches', 'voiceBlobs'], 'readwrite');
+    const tx = db.transaction(['matches', 'replayData', 'voiceBlobs'], 'readwrite');
     const mStore = tx.objectStore('matches');
+    const rStore = tx.objectStore('replayData');
 
     // Fast key-only lookup (avoids reading megabytes of existing replay bundles from IndexedDB!)
     let existingId: number | undefined;
@@ -159,8 +194,16 @@ export const localDb = {
       bundle.voiceSegments[i].matchId = id;
     }
 
-    const normalized: StoredMatchBundle = { ...(bundle as StoredMatchBundle), id };
-    mStore.put(normalized);
+    const replayRounds = bundle.replayRounds;
+    const replayRoundNumbers = replayRounds.map((r) => r.round);
+    const lightweightMatch: StoredMatchBundle = {
+      ...(bundle as StoredMatchBundle),
+      id,
+      replayRounds: [],
+      replayRoundNumbers
+    };
+    mStore.put(lightweightMatch);
+    rStore.put({ matchId: id, replayRounds });
 
     if (voiceBlobs && voiceBlobs.size > 0) {
       const vStore = tx.objectStore('voiceBlobs');
@@ -195,8 +238,9 @@ export const localDb = {
   async deleteMatch(id: number): Promise<void> {
     const bundle = await this.getMatch(id);
     const db = await openDb();
-    const tx = db.transaction(['matches', 'bookmarks', 'voiceBlobs'], 'readwrite');
+    const tx = db.transaction(['matches', 'replayData', 'bookmarks', 'voiceBlobs'], 'readwrite');
     tx.objectStore('matches').delete(id);
+    tx.objectStore('replayData').delete(id);
     const bms = await txReq<MatchBookmark[]>(tx.objectStore('bookmarks').index('matchId').getAll(id));
     for (const bm of bms) tx.objectStore('bookmarks').delete(bm.id);
     if (bundle) {
@@ -213,8 +257,9 @@ export const localDb = {
 
   async clearAll(): Promise<void> {
     const db = await openDb();
-    const tx = db.transaction(['matches', 'voiceBlobs', 'bookmarks'], 'readwrite');
+    const tx = db.transaction(['matches', 'replayData', 'voiceBlobs', 'bookmarks'], 'readwrite');
     tx.objectStore('matches').clear();
+    tx.objectStore('replayData').clear();
     tx.objectStore('voiceBlobs').clear();
     tx.objectStore('bookmarks').clear();
     await new Promise<void>((resolve, reject) => {
@@ -305,24 +350,36 @@ export const localDb = {
 
   async exportBackupJson(): Promise<string> {
     const matches = await this.getAllMatches();
+    const fullMatches: StoredMatchBundle[] = [];
+    for (const m of matches) {
+      const replayRounds = await this.getReplayRounds(m.id);
+      fullMatches.push({ ...m, replayRounds });
+    }
     const db = await openDb();
     const tx = db.transaction(['strats', 'bookmarks', 'settings'], 'readonly');
     const strats = await txReq<SavedStrat[]>(tx.objectStore('strats').getAll());
     const bookmarks = await txReq<MatchBookmark[]>(tx.objectStore('bookmarks').getAll());
     const settings = await txReq<{ key: string; value: string }[]>(tx.objectStore('settings').getAll());
-    return JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), matches, strats, bookmarks, settings });
+    return JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), matches: fullMatches, strats, bookmarks, settings });
   },
 
   async importBackupJson(rawJson: string): Promise<{ matches: number; strats: number; bookmarks: number }> {
     const parsed = JSON.parse(rawJson);
     const db = await openDb();
-    const tx = db.transaction(['matches', 'strats', 'bookmarks', 'settings'], 'readwrite');
+    const tx = db.transaction(['matches', 'replayData', 'strats', 'bookmarks', 'settings'], 'readwrite');
     const mList: StoredMatchBundle[] = Array.isArray(parsed.matches) ? parsed.matches : [];
     const sList: SavedStrat[] = Array.isArray(parsed.strats) ? parsed.strats : [];
     const bList: MatchBookmark[] = Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [];
     const setList: { key: string; value: string }[] = Array.isArray(parsed.settings) ? parsed.settings : [];
 
-    for (const m of mList) tx.objectStore('matches').put(m);
+    for (const m of mList) {
+      const replayRounds = Array.isArray(m.replayRounds) ? m.replayRounds : [];
+      const replayRoundNumbers = m.replayRoundNumbers?.length ? m.replayRoundNumbers : replayRounds.map((r) => r.round);
+      tx.objectStore('matches').put({ ...m, replayRounds: [], replayRoundNumbers });
+      if (replayRounds.length > 0) {
+        tx.objectStore('replayData').put({ matchId: m.id, replayRounds });
+      }
+    }
     for (const s of sList) tx.objectStore('strats').put(s);
     for (const b of bList) tx.objectStore('bookmarks').put(b);
     for (const st of setList) tx.objectStore('settings').put(st);

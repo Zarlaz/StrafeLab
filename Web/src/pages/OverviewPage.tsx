@@ -138,6 +138,49 @@ export default function OverviewPage({
         />
       </div>
 
+      {/* CT vs T Side Split */}
+      {m.sideSplit && (m.sideSplit.ctDuels > 0 || m.sideSplit.tDuels > 0) && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex items-center justify-between rounded-xl border border-sky-500/25 bg-sky-500/5 px-4 py-3">
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300">CT Side Duels</div>
+              <div className="mt-0.5 text-lg font-bold text-white">
+                {m.sideSplit.ctWinPct.toFixed(2)}%{' '}
+                <span className="text-xs font-normal text-slate-400">
+                  ({m.sideSplit.ctWins}W / {m.sideSplit.ctDuels - m.sideSplit.ctWins}L)
+                </span>
+              </div>
+            </div>
+            <div className="text-right">
+              <div className="text-[10.5px] text-slate-400">Opening WR</div>
+              <div className="font-mono text-sm font-bold text-sky-300">
+                {m.sideSplit.ctOpenWinPct.toFixed(2)}%{' '}
+                <span className="text-[10px] font-normal text-slate-500">({m.sideSplit.ctOpenDuels})</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between rounded-xl border border-amber-500/25 bg-amber-500/5 px-4 py-3">
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">T Side Duels</div>
+              <div className="mt-0.5 text-lg font-bold text-white">
+                {m.sideSplit.tWinPct.toFixed(2)}%{' '}
+                <span className="text-xs font-normal text-slate-400">
+                  ({m.sideSplit.tWins}W / {m.sideSplit.tDuels - m.sideSplit.tWins}L)
+                </span>
+              </div>
+            </div>
+            <div className="text-right">
+              <div className="text-[10.5px] text-slate-400">Opening WR</div>
+              <div className="font-mono text-sm font-bold text-amber-300">
+                {m.sideSplit.tOpenWinPct.toFixed(2)}%{' '}
+                <span className="text-[10px] font-normal text-slate-500">({m.sideSplit.tOpenDuels})</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Squad & Teammates Quick Cards */}
       {squad.length > 0 && (
         <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">

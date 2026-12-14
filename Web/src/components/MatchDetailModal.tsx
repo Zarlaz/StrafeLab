@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bookmark, Flame, Play, Trophy, X } from 'lucide-react';
+import { Bookmark, Check, Flame, Play, Terminal, Trophy, X } from 'lucide-react';
 import { api, MatchSummaryResponse, PlayerDetailedStats, shortWeaponTag } from '../api/client';
 import { ErrorBanner, LoadingSkeleton } from './PageFeedback';
 
@@ -12,6 +12,14 @@ interface Props {
 export default function MatchDetailModal({ matchId, onClose, onOpenReplay }: Props) {
   const [data, setData] = useState<MatchSummaryResponse | null>(null);
   const [error, setError] = useState('');
+  const [copiedTick, setCopiedTick] = useState<number | null>(null);
+
+  const copyConsoleTick = (tick: number) => {
+    const t = Math.max(0, Math.round(tick));
+    navigator.clipboard?.writeText(`demo_gototick ${t}`).catch(() => {});
+    setCopiedTick(t);
+    setTimeout(() => setCopiedTick((cur) => (cur === t ? null : cur)), 1800);
+  };
 
   useEffect(() => {
     setError('');
@@ -177,15 +185,28 @@ export default function MatchDetailModal({ matchId, onClose, onOpenReplay }: Pro
                           <span className="font-semibold text-white">{h.playerName}</span>
                           <span className="text-slate-400">R{h.round}</span>
                         </div>
-                        <button
-                          onClick={() => {
-                            onClose();
-                            onOpenReplay(matchId, h.round, Math.max(0, h.firstKillTick - 96));
-                          }}
-                          className="text-sky-400 hover:underline"
-                        >
-                          Watch
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => copyConsoleTick(Math.max(0, h.firstKillTick - 96))}
+                            title={`Copy CS2 console: demo_gototick ${Math.max(0, h.firstKillTick - 96)}`}
+                            className="text-slate-400 hover:text-emerald-300"
+                          >
+                            {copiedTick === Math.max(0, h.firstKillTick - 96) ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            ) : (
+                              <Terminal className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          <button
+                            onClick={() => {
+                              onClose();
+                              onOpenReplay(matchId, h.round, Math.max(0, h.firstKillTick - 96));
+                            }}
+                            className="text-sky-400 hover:underline"
+                          >
+                            Watch
+                          </button>
+                        </div>
                       </div>
                     ))}
                     {data.openingKills.slice(0, 12).map((ok) => (

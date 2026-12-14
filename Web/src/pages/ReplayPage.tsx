@@ -26,6 +26,7 @@ import {
   MousePointer,
   MoveUpRight,
   FolderOpen,
+  Terminal,
   Users
 } from 'lucide-react';
 import {
@@ -404,6 +405,17 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
     [roundData, tick]
   );
 
+  // Auto-switch Upper/Lower floor on Nuke/Vertigo when following a player
+  useEffect(() => {
+    if (!followedSteamId || mapMeta?.lowerZThreshold == null) return;
+    const target = interpolatedPlayers.find((p) => p.steamId === followedSteamId && p.isAlive);
+    if (!target || target.posZ === undefined || target.posZ === 0) return;
+    const isLower = target.posZ < mapMeta.lowerZThreshold;
+    if (layers.lowerFloor !== isLower) {
+      setLayers((prev) => ({ ...prev, lowerFloor: isLower }));
+    }
+  }, [followedSteamId, interpolatedPlayers, mapMeta?.lowerZThreshold, layers.lowerFloor]);
+
   // Canvas 60fps Renderer
   const drawCanvas = useCallback(() => {
     const canvas = canvasRef.current;
@@ -628,6 +640,10 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
       }
 
       if (p.side === 3) ctAlive++; else tAlive++;
+      const hasMultiFloor = mapMeta.lowerZThreshold != null && p.posZ !== undefined && p.posZ !== 0;
+      const isOffFloor = hasMultiFloor && ((p.posZ! < mapMeta.lowerZThreshold!) !== layers.lowerFloor);
+      ctx.save();
+      if (isOffFloor) ctx.globalAlpha = 0.34;
       const rad = (-p.yaw * Math.PI) / 180;
       const activeBlind = blinds.find((b) => b.victimSteamId === p.steamId && tick >= b.startTick && tick <= b.endTick);
       const isSpeaking = voices.some(
@@ -750,6 +766,7 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
         ctx.textAlign = 'center';
         ctx.fillText(label, px, py + 28.5 * ms);
       }
+      ctx.restore();
     }
 
     // 6. Telestrator Strokes + Distance/Rotate Ruler
@@ -848,25 +865,87 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
       ctx.fillStyle = '#f59e0b';
       ctx.fillText(`${tAlive} T`, left + pillW - 14, 31);
 
-      // Top-right Live Killfeed
+      // Top-center Live 40s C4 Bomb Plant Countdown / Defused HUD
+      const plantEv = events.find((ev) => ev.eventType === 'BombPlant' && ev.tick <= tick);
+      const defuseEv = events.find((ev) => ev.eventType === 'BombDefuse' && ev.tick <= tick);
+      if (plantEv) {
+        const bw = 204;
+        const bh = 28;
+        const bx = (w - bw) / 2;
+        const by = 12;
+        if (defuseEv) {
+          ctx.fillStyle = 'rgba(6, 78, 59, 0.92)';
+          ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
+          ctx.lineWidth = 1.5;
+          roundRect(ctx, bx, by, bw, bh, 7);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#6ee7b7';
+          ctx.font = 'bold 12px monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText('C4 DEFUSED', w / 2, by + 18);
+        } else {
+          const elapsedSec = (tick - plantEv.tick) / 64;
+          const remSec = Math.max(0, 40 - elapsedSec);
+          const ratio = Math.max(0, Math.min(1, remSec / 40));
+          const urgent = remSec <= 10;
+          const pulse = urgent ? 0.65 + 0.35 * Math.sin(tick * 0.45) : 0.92;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+          ctx.strokeStyle = urgent ? `rgba(239, 68, 68, ${pulse})` : 'rgba(245, 158, 11, 0.8)';
+          ctx.lineWidth = 1.5;
+          roundRect(ctx, bx, by, bw, bh, 7);
+          ctx.fill();
+          ctx.stroke();
+
+          // Progress fill bar
+          ctx.fillStyle = urgent ? 'rgba(239, 68, 68, 0.35)' : 'rgba(245, 158, 11, 0.28)';
+          roundRect(ctx, bx + 2, by + 2, Math.max(4, (bw - 4) * ratio), bh - 4, 5);
+          ctx.fill();
+
+          ctx.fillStyle = urgent ? '#fca5a5' : '#fde68a';
+          ctx.font = 'bold 12px monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(remSec <= 0 ? 'C4 DETONATED' : `C4 PLANTED • ${remSec.toFixed(1)}s`, w / 2, by + 18);
+        }
+      }
+
+      // Top-right Live CS2-Style Color-Coded Killfeed (up to 5 recent kills)
+      const sideBySteam = new Map(interpolatedPlayers.map((p) => [p.steamId, p.side]));
       const recentKills = events
-        .filter((ev) => ev.eventType === 'Kill' && ev.tick <= tick && tick - ev.tick <= 320)
+        .filter((ev) => ev.eventType === 'Kill' && ev.tick <= tick && tick - ev.tick <= 384)
         .sort((a, b) => b.tick - a.tick)
-        .slice(0, 3);
+        .slice(0, 5);
       let ky = 12;
       ctx.font = 'bold 11.5px sans-serif';
       for (const k of recentKills) {
-        const line = `${k.actorName} [${shortWeaponTag(k.weapon)}${k.wasHeadshot ? ' HS' : ''}] ${k.targetName}`;
-        const lw = ctx.measureText(line).width;
-        ctx.fillStyle = 'rgba(15,23,42,0.88)';
-        ctx.strokeStyle = 'rgba(239,68,68,0.65)';
+        const actorSide = sideBySteam.get(k.actorSteamId) ?? 0;
+        const targetSide = sideBySteam.get(k.targetSteamId) ?? 0;
+        const badge = `${k.isOpeningDuel ? 'ENTRY ' : ''}[${shortWeaponTag(k.weapon)}${k.wasHeadshot ? ' HS' : ''}]`;
+        const wActor = ctx.measureText(k.actorName).width;
+        const wMid = ctx.measureText(` ${badge} `).width;
+        const wTarget = ctx.measureText(k.targetName).width;
+        const totalW = wActor + wMid + wTarget;
+        const boxX = w - totalW - 26;
+
+        ctx.fillStyle = 'rgba(15,23,42,0.9)';
+        ctx.strokeStyle = k.isOpeningDuel ? 'rgba(168,85,247,0.75)' : 'rgba(239,68,68,0.55)';
         ctx.lineWidth = 1;
-        roundRect(ctx, w - lw - 24, ky, lw + 14, 22, 5);
+        roundRect(ctx, boxX, ky, totalW + 16, 22, 5);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = '#f8fafc';
+
         ctx.textAlign = 'left';
-        ctx.fillText(line, w - lw - 17, ky + 15);
+        let tx = boxX + 8;
+        ctx.fillStyle = actorSide === 3 ? '#7dd3fc' : actorSide === 2 ? '#fcd34d' : '#f8fafc';
+        ctx.fillText(k.actorName, tx, ky + 15);
+        tx += wActor;
+
+        ctx.fillStyle = k.wasHeadshot ? '#f87171' : '#94a3b8';
+        ctx.fillText(` ${badge} `, tx, ky + 15);
+        tx += wMid;
+
+        ctx.fillStyle = targetSide === 3 ? '#7dd3fc' : targetSide === 2 ? '#fcd34d' : '#e2e8f0';
+        ctx.fillText(k.targetName, tx, ky + 15);
         ky += 26;
       }
 
@@ -1253,6 +1332,19 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
               <ToolBtn onClick={saveSnapshot} title="Download Snapshot PNG"><Camera className="h-3.5 w-3.5" /></ToolBtn>
               <ToolBtn active={showStratsMenu} onClick={() => setShowStratsMenu((s) => !s)} title="Saved Strats for this Map"><FolderOpen className="h-3.5 w-3.5" /></ToolBtn>
               <ToolBtn onClick={() => addQuickBookmark()} title="Bookmark this Tick (B)"><Bookmark className="h-3.5 w-3.5" /></ToolBtn>
+              <ToolBtn
+                onClick={() => {
+                  const t = Math.max(0, Math.round(tick));
+                  const cmd = `demo_gototick ${t}`;
+                  navigator.clipboard?.writeText(cmd).then(
+                    () => showToast(`Copied CS2 console: ${cmd}`),
+                    () => showToast(cmd)
+                  );
+                }}
+                title="Copy CS2 console command (demo_gototick)"
+              >
+                <Terminal className="h-3.5 w-3.5" />
+              </ToolBtn>
             </div>
 
             {drawTool !== 'select' && drawTool !== 'eraser' && (
@@ -1978,6 +2070,7 @@ function getInterpolatedPlayers(round: ReplayRoundData | null, tick: number): Re
       ...p0,
       posX: p0.posX + (p1.posX - p0.posX) * alpha,
       posY: p0.posY + (p1.posY - p0.posY) * alpha,
+      posZ: p0.posZ !== undefined && p1.posZ !== undefined ? p0.posZ + (p1.posZ - p0.posZ) * alpha : p0.posZ ?? p1.posZ,
       yaw: p0.yaw + dyaw * yawAlpha,
       health: alpha < 0.5 ? p0.health : p1.health,
       isAlive: p0.isAlive && (alpha < 0.5 || p1.isAlive),

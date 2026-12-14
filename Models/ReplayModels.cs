@@ -109,7 +109,8 @@ public readonly record struct ReplayPlayerState(
     bool IsAlive,
     bool IsFiring,
     string ActiveWeapon = "",
-    byte UtilityMask = 0);
+    byte UtilityMask = 0,
+    float PosZ = 0f);
 
 public sealed record ReplayFrame(int Tick, List<ReplayPlayerState> Players);
 

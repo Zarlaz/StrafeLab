@@ -26,8 +26,8 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Install .NET WebAssembly workload
-        run: dotnet workload install wasm-tools
+      - name: Install .NET 10 WebAssembly workload
+        run: dotnet workload restore WasmParser/cs2Analyzer.Wasm.csproj
 
       - name: Publish .NET 10 WASM Demo Parser (AOT Native Speed)
         run: |

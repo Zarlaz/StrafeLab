@@ -22,7 +22,7 @@
     <Compile Include="..\Services\WarmupCoachService.cs" Link="Core\Services\WarmupCoachService.cs" />
     <Compile Include="..\Services\StatGlossary.cs" Link="Core\Services\StatGlossary.cs" />
     <Compile Include="..\Services\SampleDataGenerator.cs" Link="Core\Services\SampleDataGenerator.cs" />
-    <Compile Include="..\Server\MapCatalog.cs" Link="Core\Services\MapCatalog.cs" />
+    <Compile Include="..\Services\MapCatalog.cs" Link="Core\Services\MapCatalog.cs" />
   </ItemGroup>
 
   <ItemGroup>

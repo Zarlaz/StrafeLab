@@ -35,11 +35,6 @@ jobs:
           mkdir -p Web/public/wasm
           cp -r wasm-out/wwwroot/_framework Web/public/wasm/_framework
 
-      - name: Copy CS2 radar PNGs
-        run: |
-          mkdir -p Web/public/maps
-          cp -f Assets/Maps/*.png Web/public/maps/
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:

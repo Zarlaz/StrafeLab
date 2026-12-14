@@ -126,35 +126,41 @@ export const localDb = {
     bundle: Omit<StoredMatchBundle, 'id'>,
     voiceBlobs?: Map<number, Blob>
   ): Promise<number> {
-    const existing = await this.getAllMatches();
-    const sameHash = bundle.match.fileHash
-      ? existing.find((m) => m.match.fileHash === bundle.match.fileHash)
-      : undefined;
-
-    const id = sameHash ? sameHash.id : existing.reduce((mx, m) => Math.max(mx, m.id), 0) + 1;
-
-    const normalized: StoredMatchBundle = {
-      ...bundle,
-      id,
-      match: { ...bundle.match, id },
-      shots: bundle.shots.map((s, idx) => ({ ...s, id: idx + 1, matchId: id })),
-      flicks: bundle.flicks.map((f, idx) => ({ ...f, id: idx + 1, matchId: id })),
-      duels: bundle.duels.map((d, idx) => ({ ...d, id: idx + 1, matchId: id })),
-      replayRounds: bundle.replayRounds.map((r) => ({ ...r, matchId: id })),
-      timelineEvents: bundle.timelineEvents.map((e, idx) => ({ ...e, id: idx + 1 })),
-      replayUtilities: bundle.replayUtilities.map((u, idx) => ({ ...u, id: idx + 1 })),
-      replayBlinds: bundle.replayBlinds.map((b, idx) => ({ ...b, id: idx + 1 })),
-      chatMessages: bundle.chatMessages.map((c, idx) => ({ ...c, id: idx + 1 })),
-      voiceSegments: bundle.voiceSegments.map((v, idx) => ({
-        ...v,
-        id: id * 100000 + idx + 1,
-        matchId: id
-      }))
-    };
-
     const db = await openDb();
     const tx = db.transaction(['matches', 'voiceBlobs'], 'readwrite');
-    tx.objectStore('matches').put(normalized);
+    const mStore = tx.objectStore('matches');
+
+    // Fast key-only lookup (avoids reading megabytes of existing replay bundles from IndexedDB!)
+    let existingId: number | undefined;
+    if (bundle.match.fileHash) {
+      const foundKey = await txReq<IDBValidKey | undefined>(mStore.index('fileHash').getKey(bundle.match.fileHash));
+      if (typeof foundKey === 'number') existingId = foundKey;
+    }
+    let id = existingId ?? 1;
+    if (existingId === undefined) {
+      const allKeys = await txReq<IDBValidKey[]>(mStore.getAllKeys());
+      let maxId = 0;
+      for (const k of allKeys) if (typeof k === 'number' && k > maxId) maxId = k;
+      id = maxId + 1;
+    }
+
+    // Stamp IDs in-place without allocating duplicate arrays
+    bundle.match.id = id;
+    for (let i = 0; i < bundle.shots.length; i++) { bundle.shots[i].id = i + 1; bundle.shots[i].matchId = id; }
+    for (let i = 0; i < bundle.flicks.length; i++) { bundle.flicks[i].id = i + 1; bundle.flicks[i].matchId = id; }
+    for (let i = 0; i < bundle.duels.length; i++) { bundle.duels[i].id = i + 1; bundle.duels[i].matchId = id; }
+    for (let i = 0; i < bundle.replayRounds.length; i++) { bundle.replayRounds[i].matchId = id; }
+    for (let i = 0; i < bundle.timelineEvents.length; i++) { bundle.timelineEvents[i].id = i + 1; }
+    for (let i = 0; i < bundle.replayUtilities.length; i++) { bundle.replayUtilities[i].id = i + 1; }
+    for (let i = 0; i < bundle.replayBlinds.length; i++) { bundle.replayBlinds[i].id = i + 1; }
+    for (let i = 0; i < bundle.chatMessages.length; i++) { bundle.chatMessages[i].id = i + 1; }
+    for (let i = 0; i < bundle.voiceSegments.length; i++) {
+      bundle.voiceSegments[i].id = id * 100000 + i + 1;
+      bundle.voiceSegments[i].matchId = id;
+    }
+
+    const normalized: StoredMatchBundle = { ...(bundle as StoredMatchBundle), id };
+    mStore.put(normalized);
 
     if (voiceBlobs && voiceBlobs.size > 0) {
       const vStore = tx.objectStore('voiceBlobs');

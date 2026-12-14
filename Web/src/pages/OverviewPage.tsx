@@ -4,6 +4,7 @@ import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianG
 import { api, MapPoolStat, MatchHighlight, MatchRecord, MatchTrendPoint, OverviewMetrics, PlayerDetailedStats } from '../api/client';
 import { EmptyOnboarding, ErrorBanner, LoadingSkeleton } from '../components/PageFeedback';
 import MatchDetailModal from '../components/MatchDetailModal';
+import { CHART_TOOLTIP_PROPS } from '../components/chartTheme';
 
 interface Props {
   steamId: string;
@@ -96,35 +97,35 @@ export default function OverviewPage({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
         <KpiCard
           title="ADR"
-          value={adrVal.toFixed(1)}
-          sub={`${(m.kdRatio ?? 0).toFixed(2)} K/D • ${(m.headshotPct ?? 0).toFixed(0)}% HS`}
+          value={adrVal.toFixed(2)}
+          sub={`${(m.kdRatio ?? 0).toFixed(2)} K/D • ${(m.headshotPct ?? 0).toFixed(2)}% HS`}
           accent="text-sky-400"
           badge={adrVal >= 85 ? ['Elite', 'emerald'] : adrVal >= 72 ? ['Solid', 'sky'] : ['Low', 'amber']}
         />
         <KpiCard
           title="KAST %"
-          value={`${kastVal.toFixed(1)}%`}
+          value={`${kastVal.toFixed(2)}%`}
           sub="Kill/Assist/Survive/Trade"
           accent="text-cyan-300"
           badge={kastVal >= 74 ? ['Strong', 'emerald'] : kastVal >= 66 ? ['Avg', 'sky'] : ['Isolated', 'amber']}
         />
         <KpiCard
           title="Counter-Strafe"
-          value={`${csVal.toFixed(1)}%`}
+          value={`${csVal.toFixed(2)}%`}
           sub={`${m.totalFirstShots ?? 0} first-shot duels`}
           accent="text-emerald-400"
           badge={csVal >= 82 ? ['Crisp', 'emerald'] : csVal >= 70 ? ['Solid', 'sky'] : ['Moving', 'amber']}
         />
         <KpiCard
           title="Entry Winrate"
-          value={`${openVal.toFixed(1)}%`}
+          value={`${openVal.toFixed(2)}%`}
           sub={`${m.openingDuelsTotal ?? 0} opening duels`}
           accent="text-violet-400"
           badge={openVal >= 55 ? ['Impact', 'emerald'] : openVal >= 47 ? ['Even', 'sky'] : ['Leak', 'amber']}
         />
         <KpiCard
           title="Overflick Rate"
-          value={`${overVal.toFixed(1)}%`}
+          value={`${overVal.toFixed(2)}%`}
           sub={`Avg ${(m.avgOvershootDeg ?? 0).toFixed(2)}° overshoot`}
           accent="text-amber-400"
           badge={overVal <= 22 ? ['Locked', 'emerald'] : overVal <= 33 ? ['Normal', 'sky'] : ['High', 'amber']}
@@ -165,13 +166,13 @@ export default function OverviewPage({
                       <span className="truncate text-xs font-bold text-white">{p.playerName}</span>
                     </div>
                     <span className="shrink-0 rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-sky-300">
-                      {p.score.toFixed(0)} {p.grade}
+                      {p.score.toFixed(2)} {p.grade}
                     </span>
                   </div>
                   <div className="mt-2 flex items-center justify-between text-[10.5px] text-slate-400">
                     <span className="rounded bg-slate-800 px-1.5 py-0.5 font-medium text-slate-300">{p.roleBadge}</span>
                     <span className="font-mono text-slate-300">
-                      {p.adr.toFixed(0)} ADR • {p.kastPct.toFixed(0)}% KAST
+                      {p.adr.toFixed(2)} ADR • {p.kastPct.toFixed(2)}% KAST
                     </span>
                   </div>
                   {(p.strengths[0] || p.leaks[0]) && (
@@ -203,7 +204,7 @@ export default function OverviewPage({
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                 <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 10 }} />
                 <YAxis domain={[0, 100]} tick={{ fill: '#94a3b8', fontSize: 11 }} width={30} />
-                <Tooltip contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #334155', borderRadius: 8 }} />
+                <Tooltip {...CHART_TOOLTIP_PROPS} />
                 <Line type="monotone" dataKey="counterStrafePct" name="Counter-Strafe %" stroke="#38bdf8" strokeWidth={2.5} dot={{ r: 3 }} />
                 <Line type="monotone" dataKey="openingWinPct" name="Entry WR %" stroke="#a855f7" strokeWidth={2} dot={{ r: 3 }} />
               </LineChart>
@@ -228,7 +229,7 @@ export default function OverviewPage({
           </div>
           <div className={`mt-4 rounded-lg px-3 py-2 text-xs font-medium ${tiltDrop > 6 ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'}`}>
             {tiltDrop > 6
-              ? `Counter-strafe drops ${tiltDrop.toFixed(1)}% when tilted — slow down your peeks.`
+              ? `Counter-strafe drops ${tiltDrop.toFixed(2)}% when tilted — slow down your peeks.`
               : 'Composure looks solid under loss-streak pressure.'}
           </div>
         </div>
@@ -246,10 +247,10 @@ export default function OverviewPage({
                   <span className="ml-2 text-slate-400">{mp.wins}W-{mp.losses}L ({mp.matches}g)</span>
                 </div>
                 <div className="flex items-center gap-3">
-                  <span className="text-sky-400">CS {(mp.counterStrafePct ?? 0).toFixed(0)}%</span>
-                  <span className="text-violet-300">Entry {(mp.openingWinPct ?? 0).toFixed(0)}%</span>
+                  <span className="text-sky-400">CS {(mp.counterStrafePct ?? 0).toFixed(2)}%</span>
+                  <span className="text-violet-300">Entry {(mp.openingWinPct ?? 0).toFixed(2)}%</span>
                   <span className={`font-bold ${mp.winratePct >= 55 ? 'text-emerald-400' : mp.winratePct < 45 ? 'text-red-400' : 'text-amber-300'}`}>
-                    {(mp.winratePct ?? 0).toFixed(0)}% WR
+                    {(mp.winratePct ?? 0).toFixed(2)}% WR
                   </span>
                 </div>
               </div>
@@ -432,9 +433,9 @@ function TiltRow({ label, normal, tilted, invert = false }: { label: string; nor
     <div className="flex items-center justify-between text-xs">
       <span className="text-slate-300">{label}</span>
       <div className="font-mono">
-        <span className="text-slate-400">{normal.toFixed(1)}%</span>
+        <span className="text-slate-400">{normal.toFixed(2)}%</span>
         <span className="mx-1.5 text-slate-600">→</span>
-        <span className={worse ? 'font-bold text-red-400' : 'font-bold text-emerald-400'}>{tilted.toFixed(1)}%</span>
+        <span className={worse ? 'font-bold text-red-400' : 'font-bold text-emerald-400'}>{tilted.toFixed(2)}%</span>
       </div>
     </div>
   );

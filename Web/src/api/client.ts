@@ -417,6 +417,14 @@ function emitProgress(fileName: string, progressPct: number, stage: string) {
   progressListeners.forEach((cb) => cb(payload));
 }
 
+function yieldViaMessageChannel(): Promise<void> {
+  return new Promise((resolve) => {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => resolve();
+    ch.port2.postMessage(null);
+  });
+}
+
 async function getWasmBridge() {
   if (wasmBridgePromise) return wasmBridgePromise;
 
@@ -440,8 +448,9 @@ async function getWasmBridge() {
 
     setModuleImports('workerBridge', {
       reportProgress: (fileName: string, pct: number) => {
-        emitProgress(fileName, pct, `Parsing in browser WASM (${Math.round(pct)}%)`);
-      }
+        emitProgress(fileName, pct, `Parsing in browser WASM (${pct.toFixed(2)}%)`);
+      },
+      yieldToBrowser: () => yieldViaMessageChannel()
     });
 
     const config = getConfig();

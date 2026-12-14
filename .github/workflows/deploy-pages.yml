@@ -26,9 +26,18 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Publish .NET 10 WASM Demo Parser
+      - name: Install .NET 10 WebAssembly AOT workload
         run: |
-          dotnet publish WasmParser/cs2Analyzer.Wasm.csproj -c Release -o wasm-out
+          dotnet workload install wasm-tools || true
+          dotnet workload install wasm-tools-net10 || true
+
+      - name: Publish .NET 10 WASM Demo Parser (Native AOT with Jiterpreter fallback)
+        run: |
+          if ! dotnet publish WasmParser/cs2Analyzer.Wasm.csproj -c Release -p:EnableWasmAot=true -o wasm-out; then
+            echo "AOT publish unavailable on runner, falling back to Jiterpreter + SIMD WASM publish..."
+            rm -rf wasm-out
+            dotnet publish WasmParser/cs2Analyzer.Wasm.csproj -c Release -o wasm-out
+          fi
           mkdir -p Web/public/wasm
           cp -r wasm-out/wwwroot/_framework Web/public/wasm/_framework
 

@@ -92,7 +92,8 @@ public sealed class CsDemoAnalyzer
         IProgress<double>? progress = null,
         CancellationToken ct = default,
         bool decodeVoiceInMemory = true,
-        bool decodeVoiceAudio = true)
+        bool decodeVoiceAudio = true,
+        Func<Task>? yieldCallback = null)
     {
         var fileHash = await ComputeStreamHashAsync(demoStream, ct);
 
@@ -138,7 +139,7 @@ public sealed class CsDemoAnalyzer
         var sprayCountByPlayer = new Dictionary<ulong, int>();
         int currentRoundStartTick = 0;
         int lastReplayCaptureTick = -100;
-        const int ReplayFrameIntervalTicks = 4; // 16 Hz at 64-tick for crisp CS2 turning & peeks
+        const int ReplayFrameIntervalTicks = 8; // 8 Hz keyframes (paired with snappy CS2 angular curve in UI, 50% smaller JSON/DB)
 
         var lastShotTickByPlayer = new Dictionary<ulong, int>();
         var lastFireTickForReplay = new Dictionary<ulong, int>();
@@ -173,7 +174,17 @@ public sealed class CsDemoAnalyzer
         int lastHeavySampleTick = -100;
         var aliveList = new List<CCSPlayerController>(12);
         var utilClassCache = new Dictionary<string, (int Value, UtilityFlags Flag)>(32, StringComparer.Ordinal);
+        var weaponClassCache = new Dictionary<string, string>(64, StringComparer.Ordinal);
         var lastUtilityFlags = new Dictionary<ulong, UtilityFlags>(16);
+
+        string GetNormalizedActiveWeapon(string? rawClassName)
+        {
+            if (string.IsNullOrEmpty(rawClassName)) return string.Empty;
+            if (weaponClassCache.TryGetValue(rawClassName, out var cached)) return cached;
+            var norm = WeaponMetadata.NormalizeEntityClassName(rawClassName);
+            weaponClassCache[rawClassName] = norm;
+            return norm;
+        }
 
         (int Value, UtilityFlags Flag) ClassifyUtility(string className)
         {
@@ -202,71 +213,125 @@ public sealed class CsDemoAnalyzer
                 return;
             lastSampledTick = tick;
 
-            bool doHeavySample = (tick - lastHeavySampleTick) >= 8;
+            bool doHeavySample = (tick - lastHeavySampleTick) >= 16;
             if (doHeavySample)
             {
                 lastHeavySampleTick = tick;
                 aliveList.Clear();
             }
 
+            bool captureReplayFrame = currentRound > 0 && (tick - lastReplayCaptureTick) >= ReplayFrameIntervalTicks;
+            List<ReplayPlayerState>? framePlayers = null;
+            if (captureReplayFrame)
+            {
+                lastReplayCaptureTick = tick;
+                framePlayers = new List<ReplayPlayerState>(10);
+            }
+
             foreach (var controller in demo.Players)
             {
-                if (controller.SteamID == 0) continue;
-                playerNames[controller.SteamID] = controller.PlayerName ?? controller.SteamID.ToString();
-                if (controller.TeamNum is 2 or 3)
+                ulong sid = controller.SteamID;
+                if (sid == 0) continue;
+                string pName = controller.PlayerName ?? sid.ToString();
+                playerNames[sid] = pName;
+                int teamNum = controller.TeamNum;
+                bool isPlayingTeam = teamNum is 2 or 3;
+                if (isPlayingTeam)
                 {
-                    playerLastTeam[controller.SteamID] = controller.TeamNum;
-                    if (currentRound > 0) roundParticipants.Add(controller.SteamID);
+                    playerLastTeam[sid] = teamNum;
+                    if (currentRound > 0) roundParticipants.Add(sid);
                 }
 
                 var pawn = controller.PlayerPawn;
-                if (pawn is null || !pawn.IsAlive) continue;
+                bool alive = pawn is { IsAlive: true };
 
-                var origin = pawn.Origin;
-                var vel = pawn.Velocity;
-                var eye = pawn.EyeAngles;
-                bool crouched = (pawn.Flags & 2) != 0;      // FL_DUCKING
-                bool onGround = (pawn.Flags & 1) != 0;      // FL_ONGROUND
-
-                history.Record(controller.SteamID, new PlayerTickSample(
-                    tick,
-                    origin.X, origin.Y, origin.Z,
-                    vel.X, vel.Y, vel.Z,
-                    eye.Pitch, eye.Yaw,
-                    crouched, !onGround));
-
-                if (doHeavySample)
+                if (alive && pawn is not null)
                 {
-                    if (controller.TeamNum is 2 or 3)
-                        aliveList.Add(controller);
+                    var origin = pawn.Origin;
+                    var vel = pawn.Velocity;
+                    var eye = pawn.EyeAngles;
+                    bool crouched = (pawn.Flags & 2) != 0;      // FL_DUCKING
+                    bool onGround = (pawn.Flags & 1) != 0;      // FL_ONGROUND
 
-                    // Single-pass utility value & replay flags snapshot (cached class-name lookup)
-                    int utilVal = 0;
-                    UtilityFlags uFlags = UtilityFlags.None;
-                    int flashSeen = 0;
-                    foreach (var w in pawn.Weapons)
+                    history.Record(sid, new PlayerTickSample(
+                        tick,
+                        origin.X, origin.Y, origin.Z,
+                        vel.X, vel.Y, vel.Z,
+                        eye.Pitch, eye.Yaw,
+                        crouched, !onGround));
+
+                    if (doHeavySample)
                     {
-                        var (val, flg) = ClassifyUtility(w.ServerClass.Name);
-                        utilVal += val;
-                        if (flg == UtilityFlags.Flash)
-                        {
-                            flashSeen++;
-                            uFlags |= flashSeen == 1 ? UtilityFlags.Flash : UtilityFlags.Flash2;
-                        }
-                        else if (flg != UtilityFlags.None)
-                        {
-                            uFlags |= flg;
-                        }
-                    }
-                    if (pawn.ItemServices?.HasDefuser == true)
-                        uFlags |= UtilityFlags.DefuseKit;
+                        if (isPlayingTeam)
+                            aliveList.Add(controller);
 
-                    lastKnownUtilityValue[controller.SteamID] = utilVal;
-                    lastUtilityFlags[controller.SteamID] = uFlags;
+                        int utilVal = 0;
+                        UtilityFlags uFlags = UtilityFlags.None;
+                        int flashSeen = 0;
+                        foreach (var w in pawn.Weapons)
+                        {
+                            var (val, flg) = ClassifyUtility(w.ServerClass.Name);
+                            utilVal += val;
+                            if (flg == UtilityFlags.Flash)
+                            {
+                                flashSeen++;
+                                uFlags |= flashSeen == 1 ? UtilityFlags.Flash : UtilityFlags.Flash2;
+                            }
+                            else if (flg != UtilityFlags.None)
+                            {
+                                uFlags |= flg;
+                            }
+                        }
+                        if (pawn.ItemServices?.HasDefuser == true)
+                            uFlags |= UtilityFlags.DefuseKit;
+
+                        lastKnownUtilityValue[sid] = utilVal;
+                        lastUtilityFlags[sid] = uFlags;
+                    }
+
+                    if (framePlayers is not null && isPlayingTeam)
+                    {
+                        byte hp = (byte)Math.Clamp(pawn.Health, 0, 100);
+                        bool firing = lastFireTickForReplay.TryGetValue(sid, out int fTick) && (tick - fTick) <= ReplayFrameIntervalTicks;
+                        string activeWeapon = GetNormalizedActiveWeapon(pawn.ActiveWeapon?.ServerClass.Name);
+                        UtilityFlags uFlags = lastUtilityFlags.GetValueOrDefault(sid, UtilityFlags.None);
+
+                        framePlayers.Add(new ReplayPlayerState(
+                            sid,
+                            pName,
+                            (byte)teamNum,
+                            MathF.Round(origin.X, 1),
+                            MathF.Round(origin.Y, 1),
+                            MathF.Round(eye.Yaw, 1),
+                            hp,
+                            true,
+                            firing,
+                            activeWeapon,
+                            (byte)uFlags));
+                    }
+                }
+                else if (framePlayers is not null && isPlayingTeam)
+                {
+                    var origin = pawn?.Origin ?? default;
+                    framePlayers.Add(new ReplayPlayerState(
+                        sid,
+                        pName,
+                        (byte)teamNum,
+                        MathF.Round(origin.X, 1),
+                        MathF.Round(origin.Y, 1),
+                        0f,
+                        0,
+                        false,
+                        false,
+                        string.Empty,
+                        0));
                 }
             }
 
-            // Update TRUE visibility cache & FOV sight windows at 8Hz (every 8 ticks)
+            if (framePlayers is { Count: > 0 })
+                currentRoundFrames.Add(new ReplayFrame(tick, framePlayers));
+
+            // Update TRUE visibility cache & FOV sight windows at 4Hz (every 16 ticks)
             if (doHeavySample)
             {
                 for (int i = 0; i < aliveList.Count; i++)
@@ -311,48 +376,6 @@ public sealed class CsDemoAnalyzer
                         }
                     }
                 }
-            }
-
-            // Capture 8 Hz 2D replay frame for top-down live playback
-            if (currentRound > 0 && tick - lastReplayCaptureTick >= ReplayFrameIntervalTicks)
-            {
-                lastReplayCaptureTick = tick;
-                var framePlayers = new List<ReplayPlayerState>(10);
-                foreach (var controller in demo.Players)
-                {
-                    if (controller.SteamID == 0 || (controller.TeamNum != 2 && controller.TeamNum != 3))
-                        continue;
-                    var pawn = controller.PlayerPawn;
-                    var origin = pawn?.Origin ?? default;
-                    var eye = pawn?.EyeAngles ?? default;
-                    bool alive = pawn?.IsAlive ?? false;
-                    byte hp = alive ? (byte)Math.Clamp(pawn?.Health ?? 100, 0, 100) : (byte)0;
-                    bool firing = lastFireTickForReplay.TryGetValue(controller.SteamID, out int fTick) && (tick - fTick) <= ReplayFrameIntervalTicks;
-
-                    string activeWeapon = string.Empty;
-                    UtilityFlags uFlags = UtilityFlags.None;
-                    if (alive && pawn is not null)
-                    {
-                        activeWeapon = WeaponMetadata.NormalizeEntityClassName(pawn.ActiveWeapon?.ServerClass.Name);
-                        uFlags = lastUtilityFlags.GetValueOrDefault(controller.SteamID, UtilityFlags.None);
-                    }
-
-                    framePlayers.Add(new ReplayPlayerState(
-                        controller.SteamID,
-                        controller.PlayerName ?? controller.SteamID.ToString(),
-                        (byte)controller.TeamNum,
-                        origin.X,
-                        origin.Y,
-                        eye.Yaw,
-                        hp,
-                        alive,
-                        firing,
-                        activeWeapon,
-                        (byte)uFlags));
-                }
-
-                if (framePlayers.Count > 0)
-                    currentRoundFrames.Add(new ReplayFrame(tick, framePlayers));
             }
 
             // Flush any voice segments that have gone silent for >= 1.0s
@@ -1365,11 +1388,11 @@ public sealed class CsDemoAnalyzer
             if (tickCounter % sampleStride == 0)
                 SampleAllPlayers();
 
-            if (progress is not null && tickCounter % 2000 == 0 && demoStream.CanSeek && demoStream.Length > 0)
+            if (progress is not null && tickCounter % 4000 == 0 && demoStream.CanSeek && demoStream.Length > 0)
             {
                 progress.Report((double)demoStream.Position / demoStream.Length * 100.0);
-                if (decodeVoiceInMemory && tickCounter % 12000 == 0)
-                    await Task.Delay(1, ct);
+                if (yieldCallback is not null && tickCounter % 24000 == 0)
+                    await yieldCallback();
             }
         }
 

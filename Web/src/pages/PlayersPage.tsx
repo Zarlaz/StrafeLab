@@ -11,6 +11,7 @@ import {
 } from 'recharts';
 import { api, MatchRecord, PlayerDetailedStats, StatDefinition } from '../api/client';
 import { ErrorBanner, LoadingSkeleton } from '../components/PageFeedback';
+import { CHART_TOOLTIP_PROPS } from '../components/chartTheme';
 
 interface Props {
   refreshKey: number;
@@ -70,18 +71,18 @@ export default function PlayersPage({ refreshKey, initialMatchId, onSelectPlayer
   const radarData =
     pA && pB
       ? [
-          { metric: 'Combat', A: Number((pA.breakdown?.combatPts ?? 0).toFixed(1)), B: Number((pB.breakdown?.combatPts ?? 0).toFixed(1)) },
-          { metric: 'Opening', A: Number((pA.breakdown?.openingPts ?? 0).toFixed(1)), B: Number((pB.breakdown?.openingPts ?? 0).toFixed(1)) },
-          { metric: 'Counter-Strafe', A: Number((pA.breakdown?.counterStrafePts ?? 0).toFixed(1)), B: Number((pB.breakdown?.counterStrafePts ?? 0).toFixed(1)) },
-          { metric: 'Aim', A: Number((pA.breakdown?.aimPts ?? 0).toFixed(1)), B: Number((pB.breakdown?.aimPts ?? 0).toFixed(1)) },
-          { metric: 'Composure', A: Number((pA.breakdown?.composurePts ?? 0).toFixed(1)), B: Number((pB.breakdown?.composurePts ?? 0).toFixed(1)) }
+          { metric: 'Combat', A: Number((pA.breakdown?.combatPts ?? 0).toFixed(2)), B: Number((pB.breakdown?.combatPts ?? 0).toFixed(2)) },
+          { metric: 'Opening', A: Number((pA.breakdown?.openingPts ?? 0).toFixed(2)), B: Number((pB.breakdown?.openingPts ?? 0).toFixed(2)) },
+          { metric: 'Counter-Strafe', A: Number((pA.breakdown?.counterStrafePts ?? 0).toFixed(2)), B: Number((pB.breakdown?.counterStrafePts ?? 0).toFixed(2)) },
+          { metric: 'Aim', A: Number((pA.breakdown?.aimPts ?? 0).toFixed(2)), B: Number((pB.breakdown?.aimPts ?? 0).toFixed(2)) },
+          { metric: 'Composure', A: Number((pA.breakdown?.composurePts ?? 0).toFixed(2)), B: Number((pB.breakdown?.composurePts ?? 0).toFixed(2)) }
         ]
       : [];
 
   const exportCsv = () => {
     const header = 'Player,Role,Score,Grade,Kills,Assists,Deaths,ADR,KAST%,KD,HS%,EntryW,EntryL,Trades,CounterStrafe%,Overflick%\n';
     const body = sorted
-      .map((p) => `"${p.playerName}",${p.roleBadge},${p.score.toFixed(1)},${p.grade},${p.kills},${p.assists},${p.deaths},${p.adr.toFixed(1)},${p.kastPct.toFixed(1)},${p.kdRatio.toFixed(2)},${p.headshotPct.toFixed(1)},${p.openingWins},${p.openingLosses},${p.tradeKills},${p.counterStrafePct.toFixed(1)},${p.overflickPct.toFixed(1)}`)
+      .map((p) => `"${p.playerName}",${p.roleBadge},${p.score.toFixed(2)},${p.grade},${p.kills},${p.assists},${p.deaths},${p.adr.toFixed(2)},${p.kastPct.toFixed(2)},${p.kdRatio.toFixed(2)},${p.headshotPct.toFixed(2)},${p.openingWins},${p.openingLosses},${p.tradeKills},${p.counterStrafePct.toFixed(2)},${p.overflickPct.toFixed(2)}`)
       .join('\n');
     const blob = new Blob([header + body], { type: 'text/csv;charset=utf-8;' });
     const a = document.createElement('a');
@@ -137,7 +138,7 @@ export default function PlayersPage({ refreshKey, initialMatchId, onSelectPlayer
                   </td>
                   <td className="px-2.5 py-2.5">
                     <span className="rounded bg-sky-500/20 px-2 py-0.5 font-mono font-bold text-sky-300">
-                      {(p.score ?? 0).toFixed(1)} {p.grade}
+                      {(p.score ?? 0).toFixed(2)} {p.grade}
                     </span>
                   </td>
                   <td className="px-2.5 py-2.5 font-mono text-slate-200">
@@ -145,16 +146,16 @@ export default function PlayersPage({ refreshKey, initialMatchId, onSelectPlayer
                     {p.flashAssists > 0 && <span className="text-[10px] text-sky-300">({p.flashAssists}F)</span>} / {p.deaths}
                   </td>
                   <td className={`px-2.5 py-2.5 font-mono font-bold ${p.adr >= 85 ? 'text-emerald-400' : p.adr >= 70 ? 'text-slate-200' : 'text-amber-300'}`}>
-                    {p.adr.toFixed(1)}
+                    {p.adr.toFixed(2)}
                   </td>
-                  <td className="px-2.5 py-2.5 font-mono text-cyan-300">{p.kastPct.toFixed(0)}%</td>
-                  <td className="px-2.5 py-2.5 font-mono text-slate-300">{(p.headshotPct ?? 0).toFixed(0)}%</td>
+                  <td className="px-2.5 py-2.5 font-mono text-cyan-300">{p.kastPct.toFixed(2)}%</td>
+                  <td className="px-2.5 py-2.5 font-mono text-slate-300">{(p.headshotPct ?? 0).toFixed(2)}%</td>
                   <td className="px-2.5 py-2.5 font-mono">
                     <span className="text-emerald-400">{p.openingWins}</span>
                     <span className="text-slate-500">-</span>
                     <span className="text-red-400">{p.openingLosses}</span>
                   </td>
-                  <td className="px-2.5 py-2.5 font-mono font-semibold text-emerald-400">{(p.counterStrafePct ?? 0).toFixed(1)}%</td>
+                  <td className="px-2.5 py-2.5 font-mono font-semibold text-emerald-400">{(p.counterStrafePct ?? 0).toFixed(2)}%</td>
                   <td className="px-2.5 py-2.5">
                     <div className="flex flex-wrap gap-1">
                       {p.strengths[0] && (
@@ -259,7 +260,7 @@ export default function PlayersPage({ refreshKey, initialMatchId, onSelectPlayer
                   {selectedPlayer.roleBadge}
                 </span>
                 <span className="rounded bg-sky-500/20 px-2 py-0.5 font-mono text-xs font-bold text-sky-300">
-                  {(selectedPlayer.score ?? 0).toFixed(1)} ({selectedPlayer.grade})
+                  {(selectedPlayer.score ?? 0).toFixed(2)} ({selectedPlayer.grade})
                 </span>
               </div>
               <div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">
@@ -291,11 +292,11 @@ export default function PlayersPage({ refreshKey, initialMatchId, onSelectPlayer
 
           {/* Teamplay & Impact Mini Strip */}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
-            <MiniStat label="ADR" value={selectedPlayer.adr.toFixed(1)} />
-            <MiniStat label="KAST %" value={`${selectedPlayer.kastPct.toFixed(0)}%`} />
+            <MiniStat label="ADR" value={selectedPlayer.adr.toFixed(2)} />
+            <MiniStat label="KAST %" value={`${selectedPlayer.kastPct.toFixed(2)}%`} />
             <MiniStat label="Trade Kills" value={`${selectedPlayer.tradeKills} (${selectedPlayer.untradedDeaths} untraded)`} />
             <MiniStat label="Flash Assists" value={`${selectedPlayer.flashAssists} (${selectedPlayer.enemiesBlinded} blinded)`} />
-            <MiniStat label="Unused Util/Rnd" value={`$${selectedPlayer.avgUnusedUtil.toFixed(0)}`} />
+            <MiniStat label="Unused Util/Rnd" value={`$${selectedPlayer.avgUnusedUtil.toFixed(2)}`} />
             <MiniStat label="Clutches / 2K+" value={`${selectedPlayer.clutchesWon} / ${selectedPlayer.multiKills}`} />
           </div>
 
@@ -340,14 +341,14 @@ export default function PlayersPage({ refreshKey, initialMatchId, onSelectPlayer
 
           <div className="grid grid-cols-1 items-center gap-4 lg:grid-cols-3">
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:col-span-2">
-              <CmpCard label="Rating" a={pA.score.toFixed(1)} b={pB.score.toFixed(1)} winA={pA.score >= pB.score} />
-              <CmpCard label="ADR" a={pA.adr.toFixed(1)} b={pB.adr.toFixed(1)} winA={pA.adr >= pB.adr} />
-              <CmpCard label="KAST %" a={`${pA.kastPct.toFixed(0)}%`} b={`${pB.kastPct.toFixed(0)}%`} winA={pA.kastPct >= pB.kastPct} />
+              <CmpCard label="Rating" a={pA.score.toFixed(2)} b={pB.score.toFixed(2)} winA={pA.score >= pB.score} />
+              <CmpCard label="ADR" a={pA.adr.toFixed(2)} b={pB.adr.toFixed(2)} winA={pA.adr >= pB.adr} />
+              <CmpCard label="KAST %" a={`${pA.kastPct.toFixed(2)}%`} b={`${pB.kastPct.toFixed(2)}%`} winA={pA.kastPct >= pB.kastPct} />
               <CmpCard label="K/D" a={pA.kdRatio.toFixed(2)} b={pB.kdRatio.toFixed(2)} winA={pA.kdRatio >= pB.kdRatio} />
-              <CmpCard label="HS %" a={`${pA.headshotPct.toFixed(0)}%`} b={`${pB.headshotPct.toFixed(0)}%`} winA={pA.headshotPct >= pB.headshotPct} />
-              <CmpCard label="Entry WR" a={`${pA.openingDuelWinPct.toFixed(0)}%`} b={`${pB.openingDuelWinPct.toFixed(0)}%`} winA={pA.openingDuelWinPct >= pB.openingDuelWinPct} />
-              <CmpCard label="Counter-Strafe" a={`${pA.counterStrafePct.toFixed(1)}%`} b={`${pB.counterStrafePct.toFixed(1)}%`} winA={pA.counterStrafePct >= pB.counterStrafePct} />
-              <CmpCard label="Overflick (Low)" a={`${pA.overflickPct.toFixed(1)}%`} b={`${pB.overflickPct.toFixed(1)}%`} winA={pA.overflickPct <= pB.overflickPct} />
+              <CmpCard label="HS %" a={`${pA.headshotPct.toFixed(2)}%`} b={`${pB.headshotPct.toFixed(2)}%`} winA={pA.headshotPct >= pB.headshotPct} />
+              <CmpCard label="Entry WR" a={`${pA.openingDuelWinPct.toFixed(2)}%`} b={`${pB.openingDuelWinPct.toFixed(2)}%`} winA={pA.openingDuelWinPct >= pB.openingDuelWinPct} />
+              <CmpCard label="Counter-Strafe" a={`${pA.counterStrafePct.toFixed(2)}%`} b={`${pB.counterStrafePct.toFixed(2)}%`} winA={pA.counterStrafePct >= pB.counterStrafePct} />
+              <CmpCard label="Overflick (Low)" a={`${pA.overflickPct.toFixed(2)}%`} b={`${pB.overflickPct.toFixed(2)}%`} winA={pA.overflickPct <= pB.overflickPct} />
             </div>
 
             <div className="h-52">
@@ -356,7 +357,7 @@ export default function PlayersPage({ refreshKey, initialMatchId, onSelectPlayer
                   <PolarGrid stroke="#334155" />
                   <PolarAngleAxis dataKey="metric" tick={{ fill: '#94a3b8', fontSize: 10 }} />
                   <PolarRadiusAxis tick={false} axisLine={false} domain={[0, 30]} />
-                  <Tooltip contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #334155', borderRadius: 8, fontSize: 11 }} />
+                  <Tooltip {...CHART_TOOLTIP_PROPS} />
                   <Radar name={pA.playerName} dataKey="A" stroke="#38bdf8" fill="#38bdf8" fillOpacity={0.28} />
                   <Radar name={pB.playerName} dataKey="B" stroke="#f59e0b" fill="#f59e0b" fillOpacity={0.25} />
                 </RadarChart>
@@ -384,7 +385,7 @@ function PillarBar({ label, pts, max, color }: { label: string; pts: number; max
     <div className="rounded-lg bg-slate-950/70 p-2.5 text-xs">
       <div className="flex items-center justify-between">
         <span className="text-slate-400">{label}</span>
-        <span className="font-mono font-bold text-white">{pts.toFixed(1)}/{max}</span>
+        <span className="font-mono font-bold text-white">{pts.toFixed(2)}/{max}</span>
       </div>
       <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-800">
         <div className={`h-full ${color}`} style={{ width: `${pct}%` }} />

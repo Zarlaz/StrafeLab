@@ -265,7 +265,7 @@ export default function RadarPage({ steamId, refreshKey, onOpenReplay }: Props) 
 
         <div className="flex items-center gap-3 text-xs">
           <span className="font-mono text-slate-300">
-            {filteredDuels.length} duels • <b className="text-emerald-400">{wr.toFixed(1)}% WR</b>
+            {filteredDuels.length} duels • <b className="text-emerald-400">{wr.toFixed(2)}% WR</b>
           </span>
           <button
             onClick={exportPng}

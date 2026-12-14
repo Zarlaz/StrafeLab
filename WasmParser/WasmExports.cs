@@ -14,14 +14,17 @@ public static partial class DemoWasmBridge
     private static readonly CsDemoAnalyzer Analyzer = new();
     private static readonly MapRegistryService Maps = new();
 
-    private static readonly JsonSerializerOptions JsonOpts = new()
+    private static readonly WasmJsonContext JsonCtx = new(new JsonSerializerOptions
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         Converters = { new JsonStringEnumConverter(), new UlongAsStringConverter() }
-    };
+    });
 
     [JSImport("reportProgress", "workerBridge")]
     internal static partial void ReportProgress(string fileName, double pct);
+
+    [JSImport("yieldToBrowser", "workerBridge")]
+    internal static partial Task YieldToBrowserAsync();
 
     [JSExport]
     public static async Task<string> ParseDemoAsync(
@@ -40,7 +43,7 @@ public static partial class DemoWasmBridge
         var progress = new DirectProgress<double>(pct =>
         {
             int rounded = (int)Math.Floor(pct);
-            if (rounded != lastReported && (rounded % 2 == 0 || rounded >= 100))
+            if (rounded != lastReported && (rounded % 4 == 0 || rounded >= 100))
             {
                 lastReported = rounded;
                 try { ReportProgress(fileName, rounded); } catch { }
@@ -57,48 +60,35 @@ public static partial class DemoWasmBridge
             progress,
             CancellationToken.None,
             decodeVoiceInMemory: true,
-            decodeVoiceAudio: decodeVoiceAudio);
-
-        // Keep full 8Hz replay keyframes (already sampled every 8 ticks) with rounded coordinates for compact JSON + smooth 60fps canvas interpolation
-        var compactRounds = new List<ReplayRoundData>(bundle.ReplayRounds.Count);
-        foreach (var r in bundle.ReplayRounds)
-        {
-            var compacted = new List<ReplayFrame>(r.Frames.Count);
-            for (int i = 0; i < r.Frames.Count; i++)
+            decodeVoiceAudio: decodeVoiceAudio,
+            yieldCallback: static () =>
             {
-                var f = r.Frames[i];
-                var pls = new List<ReplayPlayerState>(f.Players.Count);
-                foreach (var p in f.Players)
-                {
-                    pls.Add(p with
-                    {
-                        PosX = MathF.Round(p.PosX, 1),
-                        PosY = MathF.Round(p.PosY, 1),
-                        Yaw = MathF.Round(p.Yaw, 1)
-                    });
-                }
-                compacted.Add(new ReplayFrame(f.Tick, pls));
-            }
-            compactRounds.Add(r with { Frames = compacted });
-        }
+                try { return YieldToBrowserAsync(); }
+                catch { return Task.CompletedTask; }
+            });
 
-        var compactBundle = bundle with { ReplayRounds = compactRounds };
-        return JsonSerializer.Serialize(compactBundle, JsonOpts);
+        return JsonSerializer.Serialize(bundle, JsonCtx.ParsedMatchBundle);
     }
 
     [JSExport]
     public static string GenerateSampleMatches()
     {
         var bundles = SampleDataGenerator.GenerateSampleMatches();
-        return JsonSerializer.Serialize(bundles, JsonOpts);
+        return JsonSerializer.Serialize(bundles, JsonCtx.ListParsedMatchBundle);
     }
 
     [JSExport]
-    public static string GetMaps() => JsonSerializer.Serialize(Maps.GetAllMaps(), JsonOpts);
+    public static string GetMaps() => JsonSerializer.Serialize(Maps.GetAllMaps(), JsonCtx.IReadOnlyListMapMetadata);
 
     [JSExport]
-    public static string GetGlossary() => JsonSerializer.Serialize(StatGlossary.AllStats, JsonOpts);
+    public static string GetGlossary() => JsonSerializer.Serialize(StatGlossary.AllStats, JsonCtx.IReadOnlyListStatDefinition);
 }
+
+[JsonSerializable(typeof(ParsedMatchBundle))]
+[JsonSerializable(typeof(List<ParsedMatchBundle>))]
+[JsonSerializable(typeof(IReadOnlyList<MapMetadata>))]
+[JsonSerializable(typeof(IReadOnlyList<StatDefinition>))]
+internal partial class WasmJsonContext : JsonSerializerContext;
 
 sealed class DirectProgress<T>(Action<T> handler) : IProgress<T>
 {

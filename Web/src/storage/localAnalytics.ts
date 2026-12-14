@@ -158,9 +158,9 @@ export function computeMatchTrends(bundles: StoredMatchBundle[], steamId?: strin
       return {
         label: `#${idx + 1} ${b.match.mapDisplayName}`,
         mapName: b.match.mapName,
-        counterStrafePct: Number(pct(shots.filter((s) => !s.isAbove34Pct).length, shots.length).toFixed(1)),
-        overflickPct: Number(pct(flicks.filter((f) => f.classification === 'Overflick').length, flicks.length).toFixed(1)),
-        openingWinPct: Number(pct(open.filter((d) => d.won).length, open.length).toFixed(1))
+        counterStrafePct: Number(pct(shots.filter((s) => !s.isAbove34Pct).length, shots.length).toFixed(2)),
+        overflickPct: Number(pct(flicks.filter((f) => f.classification === 'Overflick').length, flicks.length).toFixed(2)),
+        openingWinPct: Number(pct(open.filter((d) => d.won).length, open.length).toFixed(2))
       };
     });
 }
@@ -407,18 +407,18 @@ export function computeScoreboard(bundles: StoredMatchBundle[], matchId?: number
     // Actionable Strengths & Leaks for player & teammates
     const strengths: string[] = [];
     const leaks: string[] = [];
-    if (csPct >= 82 && shots.length >= 5) strengths.push(`Crisp Counter-Strafe (${csPct.toFixed(0)}%)`);
-    if (adr >= 85) strengths.push(`High Damage (${adr.toFixed(0)} ADR)`);
-    if (kastPct >= 75) strengths.push(`Reliable KAST (${kastPct.toFixed(0)}%)`);
+    if (csPct >= 82 && shots.length >= 5) strengths.push(`Crisp Counter-Strafe (${csPct.toFixed(2)}%)`);
+    if (adr >= 85) strengths.push(`High Damage (${adr.toFixed(2)} ADR)`);
+    if (kastPct >= 75) strengths.push(`Reliable KAST (${kastPct.toFixed(2)}%)`);
     if (openWr >= 58 && open.length >= 3) strengths.push(`Strong Entry (${openingWins}-${openingLosses})`);
-    if (hsPct >= 52 && hitShots.length >= 5) strengths.push(`Headhunter (${hsPct.toFixed(0)}% HS)`);
+    if (hsPct >= 52 && hitShots.length >= 5) strengths.push(`Headhunter (${hsPct.toFixed(2)}% HS)`);
     if (tradeKills >= 3 && tradeKills >= untradedDeaths) strengths.push(`Great Trader (${tradeKills} trades)`);
 
-    if (csPct < 68 && shots.length >= 5) leaks.push(`Moving on 1st Shot (${(100 - csPct).toFixed(0)}%)`);
-    if (overPct >= 34 && flicks.length >= 5) leaks.push(`High Overflick (${overPct.toFixed(0)}%)`);
-    if (avgUnusedUtil >= 280) leaks.push(`Dying w/ $${avgUnusedUtil.toFixed(0)} Util`);
+    if (csPct < 68 && shots.length >= 5) leaks.push(`Moving on 1st Shot (${(100 - csPct).toFixed(2)}%)`);
+    if (overPct >= 34 && flicks.length >= 5) leaks.push(`High Overflick (${overPct.toFixed(2)}%)`);
+    if (avgUnusedUtil >= 280) leaks.push(`Dying w/ $${avgUnusedUtil.toFixed(2)} Util`);
     if (untradedDeaths >= 4 && untradedDeaths > tradeKills * 1.5) leaks.push(`Isolated Deaths (${untradedDeaths} untraded)`);
-    if (tiltDelta > 7) leaks.push(`Tilt Drop (-${tiltDelta.toFixed(0)}% CS)`);
+    if (tiltDelta > 7) leaks.push(`Tilt Drop (-${tiltDelta.toFixed(2)}% CS)`);
 
     return {
       steamId: sid,
@@ -571,8 +571,8 @@ export function computeHabits(
     const fl = b.flicks.filter((f) => !sid || f.steamId === sid);
     return {
       gameNumberInSession: idx + 1,
-      avgCounterStrafePct: Number(pct(sh.filter((s) => !s.isAbove34Pct).length, sh.length).toFixed(1)),
-      avgOverflickPct: Number(pct(fl.filter((f) => f.classification === 'Overflick').length, fl.length).toFixed(1)),
+      avgCounterStrafePct: Number(pct(sh.filter((s) => !s.isAbove34Pct).length, sh.length).toFixed(2)),
+      avgOverflickPct: Number(pct(fl.filter((f) => f.classification === 'Overflick').length, fl.length).toFixed(2)),
       sampleMatches: 1
     };
   });
@@ -583,7 +583,7 @@ export function computeHabits(
     warmup.push({
       title: 'A-D Counter-Strafe Stop Drill',
       duration: '8 min',
-      targetLeak: `Counter-Strafe (${overview.counterStrafeAccuracyPct.toFixed(1)}%)`,
+      targetLeak: `Counter-Strafe (${overview.counterStrafeAccuracyPct.toFixed(2)}%)`,
       instructions: 'In Aim Botz or Refrag, fire only 2-bullet bursts after a crisp opposite-key tap. Focus on zero movement blur before bullet #1.'
     });
   }
@@ -591,7 +591,7 @@ export function computeHabits(
     warmup.push({
       title: 'Slow-to-Fast Micro-Correction',
       duration: '6 min',
-      targetLeak: `Overflick Rate (${overview.overflickPct.toFixed(1)}%)`,
+      targetLeak: `Overflick Rate (${overview.overflickPct.toFixed(2)}%)`,
       instructions: 'Under-aim slightly on wide flicks and finish with a wrist micro-adjustment instead of snapping past the head.'
     });
   }
@@ -599,7 +599,7 @@ export function computeHabits(
     warmup.push({
       title: 'Early-Round Utility Discipline',
       duration: '5 min',
-      targetLeak: `Unused Utility ($${summary.avgUnusedUtilityDollars.toFixed(0)}/death)`,
+      targetLeak: `Unused Utility ($${summary.avgUnusedUtilityDollars.toFixed(2)}/death)`,
       instructions: 'Practice 2 default flashes and 1 smoke per site so you invest utility before taking dry 50/50 duels.'
     });
   }
@@ -766,27 +766,13 @@ export function normalizeRawBundle(raw: any): { bundle: Omit<StoredMatchBundle, 
         weapon: d.weapon ?? 'weapon_ak47',
         lossStreak: Number(d.lossStreak ?? 0)
       })),
+      // Zero-copy pass-through for pre-serialized camelCase replay frames from WASM
       replayRounds: (raw.replayRounds ?? []).map((r: any) => ({
         matchId: 0,
         round: Number(r.round),
         startTick: Number(r.startTick),
         endTick: Number(r.endTick),
-        frames: (r.frames ?? []).map((fr: any) => ({
-          tick: Number(fr.tick),
-          players: (fr.players ?? []).map((pl: any) => ({
-            steamId: String(pl.steamId),
-            name: pl.name,
-            side: Number(pl.side),
-            posX: Number(pl.posX),
-            posY: Number(pl.posY),
-            yaw: Number(pl.yaw),
-            health: Number(pl.health),
-            isAlive: Boolean(pl.isAlive),
-            isFiring: Boolean(pl.isFiring),
-            activeWeapon: pl.activeWeapon ?? '',
-            utilityMask: Number(pl.utilityMask ?? 0)
-          }))
-        }))
+        frames: r.frames ?? []
       })),
       timelineEvents: (raw.timelineEvents ?? []).map((ev: any, idx: number) => ({
         id: idx + 1,

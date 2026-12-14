@@ -13,6 +13,7 @@ import {
 } from 'recharts';
 import { api, FlickEvent, OverviewMetrics, shortWeaponTag, ShotEvent, WeaponStatSummary } from '../api/client';
 import { ErrorBanner, LoadingSkeleton } from '../components/PageFeedback';
+import { CHART_TOOLTIP_PROPS } from '../components/chartTheme';
 
 interface Props {
   steamId: string;
@@ -62,10 +63,14 @@ export default function MechanicsPage({ steamId, timeframe, refreshKey, onOpenRe
   if (!csData) return <LoadingSkeleton cards={2} />;
 
   const { metrics: m, weapons, shots } = csData;
+  const roundedWeapons = weapons.map((w) => ({
+    ...w,
+    counterStrafePct: Number((w.counterStrafePct ?? 0).toFixed(2))
+  }));
   const flickDist = [
-    { name: 'On Target', value: Number((m.onTargetPct ?? 0).toFixed(1)), color: '#22c55e' },
-    { name: 'Overflick', value: Number((m.overflickPct ?? 0).toFixed(1)), color: '#f97316' },
-    { name: 'Underflick', value: Number((m.underflickPct ?? 0).toFixed(1)), color: '#38bdf8' }
+    { name: 'On Target', value: Number((m.onTargetPct ?? 0).toFixed(2)), color: '#22c55e' },
+    { name: 'Overflick', value: Number((m.overflickPct ?? 0).toFixed(2)), color: '#f97316' },
+    { name: 'Underflick', value: Number((m.underflickPct ?? 0).toFixed(2)), color: '#38bdf8' }
   ];
 
   return (
@@ -79,16 +84,16 @@ export default function MechanicsPage({ steamId, timeframe, refreshKey, onOpenRe
               <p className="text-xs text-slate-400">First-bullet velocity &lt;= 34% weapon max speed threshold</p>
             </div>
             <span className="rounded-lg bg-emerald-500/15 px-3 py-1 font-mono text-sm font-bold text-emerald-300">
-              {(m.counterStrafeAccuracyPct ?? 0).toFixed(1)}%
+              {(m.counterStrafeAccuracyPct ?? 0).toFixed(2)}%
             </span>
           </div>
           <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={weapons}>
+              <BarChart data={roundedWeapons}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                 <XAxis dataKey="weapon" tickFormatter={(w) => shortWeaponTag(w)} tick={{ fill: '#94a3b8', fontSize: 11 }} />
                 <YAxis domain={[0, 100]} tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <Tooltip contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #334155', borderRadius: 8 }} />
+                <Tooltip {...CHART_TOOLTIP_PROPS} />
                 <Bar dataKey="counterStrafePct" name="Accurate %" fill="#38bdf8" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
@@ -110,7 +115,7 @@ export default function MechanicsPage({ steamId, timeframe, refreshKey, onOpenRe
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                 <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 11 }} />
                 <YAxis tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <Tooltip contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #334155', borderRadius: 8 }} />
+                <Tooltip {...CHART_TOOLTIP_PROPS} />
                 <ReferenceLine x="20-34%" stroke="#22c55e" strokeDasharray="4 4" />
                 <Bar dataKey="count" name="Shots" radius={[6, 6, 0, 0]}>
                   {velocityHistogram.map((b, idx) => (
@@ -144,10 +149,10 @@ export default function MechanicsPage({ steamId, timeframe, refreshKey, onOpenRe
                   <td className="px-4 py-2 font-semibold text-white">{shortWeaponTag(w.weapon)}</td>
                   <td className="px-3 py-2 font-mono text-slate-300">{w.totalFirstShots}</td>
                   <td className="px-3 py-2 font-mono text-slate-300">{w.accurateShots}</td>
-                  <td className="px-3 py-2 font-mono font-bold text-emerald-400">{(w.counterStrafePct ?? 0).toFixed(1)}%</td>
-                  <td className="px-3 py-2 font-mono text-slate-300">{((w.avgSpeedRatio ?? 0) * 100).toFixed(1)}%</td>
-                  <td className="px-3 py-2 font-mono text-sky-300">{(w.hitRateAccuratePct ?? 0).toFixed(1)}%</td>
-                  <td className="px-3 py-2 font-mono text-amber-300">{(w.hitRateMovingPct ?? 0).toFixed(1)}%</td>
+                  <td className="px-3 py-2 font-mono font-bold text-emerald-400">{(w.counterStrafePct ?? 0).toFixed(2)}%</td>
+                  <td className="px-3 py-2 font-mono text-slate-300">{((w.avgSpeedRatio ?? 0) * 100).toFixed(2)}%</td>
+                  <td className="px-3 py-2 font-mono text-sky-300">{(w.hitRateAccuratePct ?? 0).toFixed(2)}%</td>
+                  <td className="px-3 py-2 font-mono text-amber-300">{(w.hitRateMovingPct ?? 0).toFixed(2)}%</td>
                 </tr>
               ))}
             </tbody>
@@ -168,7 +173,7 @@ export default function MechanicsPage({ steamId, timeframe, refreshKey, onOpenRe
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                 <XAxis dataKey="name" tick={{ fill: '#94a3b8', fontSize: 12 }} />
                 <YAxis domain={[0, 100]} tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <Tooltip contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #334155', borderRadius: 8 }} />
+                <Tooltip {...CHART_TOOLTIP_PROPS} />
                 <Bar dataKey="value" name="Share %" radius={[6, 6, 0, 0]}>
                   {flickDist.map((d, i) => <Cell key={i} fill={d.color} />)}
                 </Bar>

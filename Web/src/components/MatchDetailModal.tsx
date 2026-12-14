@@ -47,13 +47,13 @@ export default function MatchDetailModal({ matchId, onClose, onOpenReplay }: Pro
                   </div>
                 </td>
                 <td className="px-2.5 py-2 font-mono font-bold text-sky-300">
-                  {(p.score ?? 0).toFixed(1)} ({p.grade})
+                  {(p.score ?? 0).toFixed(2)} ({p.grade})
                 </td>
                 <td className="px-2.5 py-2 font-mono text-slate-200">{p.kills} / {p.assists} / {p.deaths}</td>
-                <td className="px-2.5 py-2 font-mono font-semibold text-slate-100">{p.adr.toFixed(1)}</td>
-                <td className="px-2.5 py-2 font-mono text-cyan-300">{p.kastPct.toFixed(0)}%</td>
+                <td className="px-2.5 py-2 font-mono font-semibold text-slate-100">{p.adr.toFixed(2)}</td>
+                <td className="px-2.5 py-2 font-mono text-cyan-300">{p.kastPct.toFixed(2)}%</td>
                 <td className="px-2.5 py-2 font-mono text-slate-300">{p.openingWins}-{p.openingLosses}</td>
-                <td className="px-2.5 py-2 font-mono text-emerald-400">{(p.counterStrafePct ?? 0).toFixed(1)}%</td>
+                <td className="px-2.5 py-2 font-mono text-emerald-400">{(p.counterStrafePct ?? 0).toFixed(2)}%</td>
               </tr>
             ))}
           </tbody>

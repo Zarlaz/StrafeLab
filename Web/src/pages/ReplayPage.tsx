@@ -327,7 +327,7 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
 
   const addQuickBookmark = useCallback(async (customNote?: string) => {
     if (!matchId || !currentRound) return;
-    const sec = roundData ? Math.max(0, (tickRef.current - roundData.startTick) / 64).toFixed(1) : '0.0';
+    const sec = roundData ? Math.max(0, (tickRef.current - roundData.startTick) / 64).toFixed(2) : '0.00';
     const note = customNote?.trim() || `R${currentRound} @ ${sec}s`;
     await api.addBookmark(matchId, currentRound, Math.round(tickRef.current), note);
     const updated = await api.bookmarks(matchId);
@@ -803,7 +803,7 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
         const distPx = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
         if (distPx > 14) {
           const units = Math.round(distPx * mapMeta.scale);
-          const knifeSec = (units / 250).toFixed(1);
+          const knifeSec = (units / 250).toFixed(2);
           const lbl = `${units}u • ${knifeSec}s knife`;
           const mx = (p0[0] + p1[0]) / 2;
           const my = (p0[1] + p1[1]) / 2 - 12 * ms;
@@ -823,7 +823,7 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
     // 7. Broadcast HUD (Top-center scoreboard, Top-right Killfeed, Bottom-center Chat, Clickable 5v5 Rosters)
     if (roundData) {
       const sec = Math.max(0, (tick - roundData.startTick) / 64);
-      const clockStr = `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`;
+      const clockStr = `${Math.floor(sec / 60)}:${(sec % 60).toFixed(2).padStart(5, '0')}`;
       const pillW = bombActive ? 380 : 285;
       const left = (w - pillW) / 2;
       ctx.fillStyle = 'rgba(15,23,42,0.88)';
@@ -842,7 +842,7 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
       ctx.fillText(`R${roundData.round} • ${clockStr}`, bombActive ? left + 140 : left + pillW / 2, 31);
       if (bombActive) {
         ctx.fillStyle = '#f87171';
-        ctx.fillText(`C4 ${bombRemSec.toFixed(1)}s`, left + 250, 31);
+        ctx.fillText(`C4 ${bombRemSec.toFixed(2)}s`, left + 250, 31);
       }
       ctx.textAlign = 'right';
       ctx.fillStyle = '#f59e0b';
@@ -1104,14 +1104,6 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
       voiceSideFilter === 'all' || (voiceSideFilter === 'ct' && v.side === 3) || (voiceSideFilter === 't' && v.side === 2)
     );
   }, [voices, voiceSideFilter]);
-
-  const activeSpeakingNow = useMemo(
-    () =>
-      filteredVoices.filter(
-        (v) => !mutedSpeakers.has(v.speakerSteamId) && tick >= v.startTick && tick <= v.endTick
-      ),
-    [filteredVoices, mutedSpeakers, tick]
-  );
 
   const roundBookmarks = useMemo(
     () => bookmarks.filter((b) => b.round === currentRound),
@@ -1595,7 +1587,7 @@ DRAWING & TOOLS
                                 {v.speakerName}
                               </div>
                               <div className="text-[10.5px] text-slate-400">
-                                {v.durationSec.toFixed(1)}s {v.hasAudio ? '• Audio Ready' : '• Indicator Only'}
+                                {v.durationSec.toFixed(2)}s {v.hasAudio ? '• Audio Ready' : '• Indicator Only'}
                               </div>
                             </div>
                           </button>
@@ -1699,12 +1691,12 @@ DRAWING & TOOLS
                   {selectedEvent.weapon && <div>Weapon: <span className="text-slate-200">{shortWeaponTag(selectedEvent.weapon)}</span></div>}
                   {selectedEvent.eventType === 'Engagement' && (
                     <>
-                      <div>1st Shot Speed: <span className={selectedEvent.isAbove34Pct ? 'text-orange-400' : 'text-emerald-400'}>{(selectedEvent.speedRatio * 100).toFixed(1)}% ({selectedEvent.isAbove34Pct ? 'Moving' : 'Counter-Strafed'})</span></div>
+                      <div>1st Shot Speed: <span className={selectedEvent.isAbove34Pct ? 'text-orange-400' : 'text-emerald-400'}>{(selectedEvent.speedRatio * 100).toFixed(2)}% ({selectedEvent.isAbove34Pct ? 'Moving' : 'Counter-Strafed'})</span></div>
                       <div>Flick Overshoot: <span className="text-sky-300">{selectedEvent.overshootDeg >= 0 ? '+' : ''}{selectedEvent.overshootDeg.toFixed(2)}°</span></div>
                     </>
                   )}
                   {(selectedEvent.posX !== 0 || selectedEvent.posY !== 0) && (selectedEvent.targetX !== 0 || selectedEvent.targetY !== 0) && (
-                    <div>Distance: <span className="text-slate-200">{Math.round(Math.hypot(selectedEvent.targetX - selectedEvent.posX, selectedEvent.targetY - selectedEvent.posY))}u ({(Math.hypot(selectedEvent.targetX - selectedEvent.posX, selectedEvent.targetY - selectedEvent.posY) * 0.0254).toFixed(1)}m)</span></div>
+                    <div>Distance: <span className="text-slate-200">{Math.round(Math.hypot(selectedEvent.targetX - selectedEvent.posX, selectedEvent.targetY - selectedEvent.posY))}u ({(Math.hypot(selectedEvent.targetX - selectedEvent.posX, selectedEvent.targetY - selectedEvent.posY) * 0.0254).toFixed(2)}m)</span></div>
                   )}
                 </div>
               )}
@@ -1725,26 +1717,6 @@ DRAWING & TOOLS
 
       {/* ==================== BOTTOM BROADCAST MEDIA TRANSPORT BAR ==================== */}
       <div className="relative rounded-xl border border-slate-800 bg-slate-900/80 px-3.5 py-2">
-        {/* Live Active Speaker Pill */}
-        {activeSpeakingNow.length > 0 && (
-          <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
-              <Volume2 className="h-3 w-3 animate-pulse" />
-              Speaking:
-            </span>
-            {activeSpeakingNow.map((v) => (
-              <span
-                key={v.id}
-                className={`rounded-full px-2 py-0.5 font-medium ${
-                  v.side === 3 ? 'bg-sky-500/15 text-sky-300' : 'bg-amber-500/15 text-amber-300'
-                }`}
-              >
-                {v.speakerName}
-              </span>
-            ))}
-          </div>
-        )}
-
         {/* Scrubber + Clickable Event, Bookmark & Voice Markers */}
         <div className="relative mb-1">
           {roundData && (
@@ -1819,7 +1791,7 @@ DRAWING & TOOLS
               <Zap className="h-3.5 w-3.5" /> Next Kill
             </button>
             <span className="ml-2 font-mono text-xs text-slate-300">
-              {Math.floor(elapsedSec / 60)}:{(elapsedSec % 60).toFixed(1).padStart(4, '0')} / {Math.floor(totalSec / 60)}:{(totalSec % 60).toFixed(1).padStart(4, '0')}
+              {Math.floor(elapsedSec / 60)}:{(elapsedSec % 60).toFixed(2).padStart(5, '0')} / {Math.floor(totalSec / 60)}:{(totalSec % 60).toFixed(2).padStart(5, '0')}
             </span>
           </div>
 
@@ -1885,7 +1857,7 @@ DRAWING & TOOLS
               className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 font-mono text-slate-200 hover:bg-slate-700"
               title="Reset Zoom & Pan (R)"
             >
-              <RotateCcw className="h-3 w-3" /> {zoom.toFixed(1)}x
+              <RotateCcw className="h-3 w-3" /> {zoom.toFixed(2)}x
             </button>
           </div>
         </div>

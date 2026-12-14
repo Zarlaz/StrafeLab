@@ -40,6 +40,7 @@ interface QueueItem {
   name: string;
   status: 'queued' | 'parsing' | 'done' | 'error';
   progressPct?: number;
+  durationSec?: string;
   detail?: string;
 }
 
@@ -122,6 +123,7 @@ function AppShell() {
 
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [uploadQueue, setUploadQueue] = useState<QueueItem[]>([]);
+  const [batchDurationSec, setBatchDurationSec] = useState<string>('');
   const [showQueue, setShowQueue] = useState(false);
 
   const [replayTarget, setReplayTarget] = useState<ReplayTarget | null>(initial.replayTarget);
@@ -238,9 +240,11 @@ function AppShell() {
     }));
 
     setUploadQueue(items);
+    setBatchDurationSec('');
     setShowQueue(true);
     setBusy(true);
 
+    const batchStart = performance.now();
     let doneCount = 0;
     for (let i = 0; i < demFiles.length; i++) {
       const file = demFiles[i];
@@ -248,8 +252,10 @@ function AppShell() {
       setStatusMsg(`Parsing ${i + 1}/${demFiles.length}: ${file.name}...`);
       setUploadQueue((q) => q.map((x) => (x.id === itemId ? { ...x, status: 'parsing', progressPct: 2 } : x)));
 
+      const fileStart = performance.now();
       try {
         const res = await api.uploadDemo(file, decodeVoiceAudio);
+        const elapsedSec = ((performance.now() - fileStart) / 1000).toFixed(2);
         doneCount++;
         setUploadQueue((q) =>
           q.map((x) =>
@@ -258,20 +264,28 @@ function AppShell() {
                   ...x,
                   status: 'done',
                   progressPct: 100,
-                  detail: `${res.mapName} (${res.score}) • ${res.chatMessages} chat, ${res.voiceSegments} voice`
+                  durationSec: `${elapsedSec}s`,
+                  detail: `${res.mapName} (${res.score}) • Parsed & imported in ${elapsedSec}s`
                 }
               : x
           )
         );
         triggerRefresh();
       } catch (e: any) {
+        const elapsedSec = ((performance.now() - fileStart) / 1000).toFixed(2);
         setUploadQueue((q) =>
-          q.map((x) => (x.id === itemId ? { ...x, status: 'error', detail: e?.message || 'Parse failed' } : x))
+          q.map((x) =>
+            x.id === itemId
+              ? { ...x, status: 'error', durationSec: `${elapsedSec}s`, detail: e?.message || 'Parse failed' }
+              : x
+          )
         );
       }
     }
 
-    setStatusMsg(`Imported ${doneCount}/${demFiles.length} demo(s)`);
+    const totalSec = ((performance.now() - batchStart) / 1000).toFixed(2);
+    setBatchDurationSec(`${totalSec}s`);
+    setStatusMsg(`Imported ${doneCount}/${demFiles.length} demo(s) in ${totalSec}s`);
     setBusy(false);
   };
 
@@ -690,7 +704,10 @@ function AppShell() {
       {showQueue && uploadQueue.length > 0 && (
         <div className="fixed bottom-16 right-3 z-40 w-[calc(100vw-1.5rem)] max-w-80 rounded-xl border border-slate-700 bg-slate-900/95 p-3 shadow-2xl backdrop-blur lg:bottom-4 lg:right-4">
           <div className="mb-2 flex items-center justify-between text-xs font-semibold text-white">
-            <span>Demo Import Queue ({uploadQueue.filter((x) => x.status === 'done').length}/{uploadQueue.length})</span>
+            <span>
+              Demo Import Queue ({uploadQueue.filter((x) => x.status === 'done').length}/{uploadQueue.length}
+              {batchDurationSec ? ` • ${batchDurationSec}` : ''})
+            </span>
             {!busy && (
               <button onClick={() => setShowQueue(false)} className="text-slate-400 hover:text-white">
                 <X className="h-3.5 w-3.5" />
@@ -709,7 +726,12 @@ function AppShell() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate font-medium text-slate-200">{item.name}</span>
                       {item.status === 'parsing' && item.progressPct !== undefined && (
-                        <span className="font-mono text-[10px] text-sky-300">{item.progressPct.toFixed(0)}%</span>
+                        <span className="font-mono text-[10px] text-sky-300">{item.progressPct.toFixed(2)}%</span>
+                      )}
+                      {item.status === 'done' && item.durationSec && (
+                        <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                          {item.durationSec}
+                        </span>
                       )}
                     </div>
                     {item.detail && <div className="truncate text-[10px] text-slate-400">{item.detail}</div>}

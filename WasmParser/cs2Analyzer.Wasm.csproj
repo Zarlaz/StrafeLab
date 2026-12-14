@@ -6,9 +6,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>cs2Analyzer.Wasm</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <BlazorWebAssemblyJiterpreter>true</BlazorWebAssemblyJiterpreter>
+    <WasmEnableSIMD>true</WasmEnableSIMD>
     <RunAOTCompilation Condition="'$(EnableWasmAot)' == 'true'">true</RunAOTCompilation>
-    <PublishTrimmed>false</PublishTrimmed>
     <WasmBuildNative Condition="'$(EnableWasmAot)' == 'true'">true</WasmBuildNative>
+    <PublishTrimmed Condition="'$(EnableWasmAot)' == 'true'">true</PublishTrimmed>
+    <PublishTrimmed Condition="'$(EnableWasmAot)' != 'true'">false</PublishTrimmed>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
   </PropertyGroup>
 
   <ItemGroup>

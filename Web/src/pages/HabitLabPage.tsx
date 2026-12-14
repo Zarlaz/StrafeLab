@@ -3,6 +3,7 @@ import { Dumbbell, Flame } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import { api, HabitLabMetrics, SessionFatiguePoint, WarmupDrill } from '../api/client';
 import { ErrorBanner, LoadingSkeleton } from '../components/PageFeedback';
+import { CHART_TOOLTIP_PROPS } from '../components/chartTheme';
 
 interface Props {
   steamId: string;
@@ -38,10 +39,10 @@ export default function HabitLabPage({ steamId, timeframe, refreshKey }: Props) 
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard label="Unused Utility on Death" value={`$${(s.avgUnusedUtilityDollars ?? 0).toFixed(0)}`} sub="Avg wasted value per death" color="text-amber-400" />
-        <StatCard label="Avg Time to Damage" value={`${(s.avgTtdMs ?? 0).toFixed(0)} ms`} sub="First sight to damage dealt" color="text-sky-400" />
-        <StatCard label="Trade Efficiency" value={`${(s.tradeEfficiencyPct ?? 0).toFixed(1)}%`} sub={`${s.tradeKills ?? 0} trade kills / ${s.untradedDeaths ?? 0} untraded`} color="text-emerald-400" />
-        <StatCard label="Flash Impact" value={`${s.enemiesBlinded ?? 0} blinded`} sub={`Avg ${(s.avgEnemyBlindSec ?? 0).toFixed(1)}s • ${s.teamFlashes ?? 0} team`} color="text-violet-400" />
+        <StatCard label="Unused Utility on Death" value={`$${(s.avgUnusedUtilityDollars ?? 0).toFixed(2)}`} sub="Avg wasted value per death" color="text-amber-400" />
+        <StatCard label="Avg Time to Damage" value={`${(s.avgTtdMs ?? 0).toFixed(2)} ms`} sub="First sight to damage dealt" color="text-sky-400" />
+        <StatCard label="Trade Efficiency" value={`${(s.tradeEfficiencyPct ?? 0).toFixed(2)}%`} sub={`${s.tradeKills ?? 0} trade kills / ${s.untradedDeaths ?? 0} untraded`} color="text-emerald-400" />
+        <StatCard label="Flash Impact" value={`${s.enemiesBlinded ?? 0} blinded`} sub={`Avg ${(s.avgEnemyBlindSec ?? 0).toFixed(2)}s • ${s.teamFlashes ?? 0} team`} color="text-violet-400" />
       </div>
 
       {/* Tap / Burst / Spray Split */}
@@ -49,7 +50,7 @@ export default function HabitLabPage({ steamId, timeframe, refreshKey }: Props) 
         <div className="mb-2 flex items-center justify-between text-xs">
           <span className="font-semibold text-white">Engagement Style (Tap / Burst / Spray)</span>
           <span className="font-mono text-slate-300">
-            Tap {tapPct.toFixed(0)}% • Burst {burstPct.toFixed(0)}% • Spray {sprayPct.toFixed(0)}%
+            Tap {tapPct.toFixed(2)}% • Burst {burstPct.toFixed(2)}% • Spray {sprayPct.toFixed(2)}%
           </span>
         </div>
         <div className="flex h-3 overflow-hidden rounded-full bg-slate-800">
@@ -72,7 +73,7 @@ export default function HabitLabPage({ steamId, timeframe, refreshKey }: Props) 
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                 <XAxis dataKey="gameNumberInSession" tickFormatter={(v) => `Game #${v}`} tick={{ fill: '#94a3b8', fontSize: 11 }} />
                 <YAxis domain={[0, 100]} tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <Tooltip contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #334155', borderRadius: 8 }} />
+                <Tooltip {...CHART_TOOLTIP_PROPS} />
                 <Line type="monotone" dataKey="avgCounterStrafePct" name="Counter-Strafe %" stroke="#38bdf8" strokeWidth={2.5} />
                 <Line type="monotone" dataKey="avgOverflickPct" name="Overflick %" stroke="#f97316" strokeWidth={2} />
               </LineChart>

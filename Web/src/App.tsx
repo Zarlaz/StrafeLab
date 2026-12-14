@@ -334,8 +334,8 @@ function AppShell() {
             <Activity className="h-5 w-5 text-white" />
           </div>
           <div>
-            <div className="text-sm font-bold tracking-tight text-white">cs2Analyzer</div>
-            <div className="text-[11px] text-slate-400">Web Analytics Studio</div>
+            <div className="text-sm font-bold tracking-tight text-white">StrafeLab</div>
+            <div className="text-[11px] text-slate-400">CS2 Demo &amp; Replay Studio</div>
           </div>
         </div>
 

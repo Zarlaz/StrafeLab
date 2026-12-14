@@ -1,4 +1,4 @@
-name: Deploy cs2Analyzer Web Studio to GitHub Pages
+name: Deploy StrafeLab to GitHub Pages
 
 on:
   push:

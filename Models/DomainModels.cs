@@ -135,7 +135,18 @@ public sealed record DuelEvent
     public int LossStreak { get; init; }
 }
 
-public sealed record ParsedPlayerInfo(ulong SteamId, string Name, int Kills, int Deaths);
+public sealed record ParsedPlayerInfo(
+    ulong SteamId,
+    string Name,
+    int Kills,
+    int Deaths,
+    int Assists = 0,
+    int FlashAssists = 0,
+    int TotalDamage = 0,
+    int KastRounds = 0,
+    int RoundsPlayed = 0,
+    int ClutchesWon = 0,
+    int FinalTeam = 0);
 
 public sealed record ScoreBreakdown(
     double TotalScore,

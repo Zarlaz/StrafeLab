@@ -69,6 +69,32 @@ export function computeOverviewMetrics(
   const normOpen = openingDuels.filter((d) => (d.lossStreak ?? 0) < 3);
   const tiltOpen = openingDuels.filter((d) => (d.lossStreak ?? 0) >= 3);
 
+  // Aggregate ADR, KAST%, K/D, HS%, Clutches, and Multi-Kills across selected timeframe & player filter
+  let totalKills = 0;
+  let totalDeaths = 0;
+  let totalDmg = 0;
+  let totalKastRnds = 0;
+  let totalRnds = 0;
+  let clutchesWon = 0;
+  for (const b of list) {
+    for (const p of b.players) {
+      if (sid && p.steamId !== sid) continue;
+      const rPlayed = p.roundsPlayed && p.roundsPlayed > 0 ? p.roundsPlayed : Math.max(1, b.match.totalRounds);
+      totalKills += p.kills;
+      totalDeaths += p.deaths;
+      totalDmg += p.totalDamage && p.totalDamage > 0 ? p.totalDamage : Math.round(p.kills * 96 + rPlayed * 12);
+      totalKastRnds +=
+        p.kastRounds && p.kastRounds > 0
+          ? p.kastRounds
+          : Math.min(rPlayed, Math.round(p.kills * 0.75 + Math.max(0, rPlayed - p.deaths) * 0.85));
+      totalRnds += rPlayed;
+      clutchesWon += p.clutchesWon ?? 0;
+    }
+  }
+  const hitShots = shots.filter((s) => s.didHit);
+  const hsPct = pct(hitShots.filter((s) => s.wasHeadshot).length, Math.max(1, hitShots.length));
+  const multiKills = computeHighlights(list, sid || undefined, 500).length;
+
   return {
     totalMatches: list.length,
     totalFirstShots: shots.length,
@@ -79,6 +105,12 @@ export function computeOverviewMetrics(
     avgOvershootDeg: avgOvershoot,
     openingDuelsTotal: openingDuels.length,
     openingDuelWinratePct: pct(openingWins, openingDuels.length),
+    adr: totalRnds > 0 ? totalDmg / totalRnds : 0,
+    kastPct: pct(totalKastRnds, totalRnds),
+    kdRatio: totalDeaths === 0 ? totalKills : totalKills / totalDeaths,
+    headshotPct: hsPct,
+    clutchesWon,
+    multiKills,
     tilt: {
       normalRoundsShots: normShots.length,
       tiltedRoundsShots: tiltShots.length,
@@ -100,8 +132,14 @@ export function computeKnownPlayers(bundles: StoredMatchBundle[]): ParsedPlayerI
       if (cur) {
         cur.kills += p.kills;
         cur.deaths += p.deaths;
+        cur.assists = (cur.assists ?? 0) + (p.assists ?? 0);
+        cur.flashAssists = (cur.flashAssists ?? 0) + (p.flashAssists ?? 0);
+        cur.totalDamage = (cur.totalDamage ?? 0) + (p.totalDamage ?? 0);
+        cur.kastRounds = (cur.kastRounds ?? 0) + (p.kastRounds ?? 0);
+        cur.roundsPlayed = (cur.roundsPlayed ?? 0) + (p.roundsPlayed ?? b.match.totalRounds);
+        cur.clutchesWon = (cur.clutchesWon ?? 0) + (p.clutchesWon ?? 0);
       } else {
-        map.set(p.steamId, { ...p });
+        map.set(p.steamId, { ...p, roundsPlayed: p.roundsPlayed ?? b.match.totalRounds });
       }
     }
   }
@@ -223,24 +261,88 @@ function scorePlayer(p: {
 
 export function computeScoreboard(bundles: StoredMatchBundle[], matchId?: number): PlayerDetailedStats[] {
   const subset = matchId ? bundles.filter((b) => b.id === matchId) : bundles;
-  const playerMap = new Map<string, { name: string; matches: number; rounds: number; kills: number; deaths: number }>();
+  const playerMap = new Map<
+    string,
+    {
+      name: string;
+      matches: number;
+      rounds: number;
+      kills: number;
+      deaths: number;
+      assists: number;
+      flashAssists: number;
+      totalDamage: number;
+      kastRounds: number;
+      clutchesWon: number;
+      finalTeam: number;
+    }
+  >();
 
   for (const b of subset) {
     for (const p of b.players) {
+      const rPlayed = p.roundsPlayed && p.roundsPlayed > 0 ? p.roundsPlayed : Math.max(1, b.match.totalRounds);
+      const dmg = p.totalDamage && p.totalDamage > 0 ? p.totalDamage : Math.round(p.kills * 96 + rPlayed * 12);
+      const kastR =
+        p.kastRounds && p.kastRounds > 0
+          ? p.kastRounds
+          : Math.min(rPlayed, Math.round(p.kills * 0.75 + Math.max(0, rPlayed - p.deaths) * 0.85));
       const cur = playerMap.get(p.steamId);
       if (cur) {
         cur.matches++;
-        cur.rounds += b.match.totalRounds;
+        cur.rounds += rPlayed;
         cur.kills += p.kills;
         cur.deaths += p.deaths;
+        cur.assists += p.assists ?? 0;
+        cur.flashAssists += p.flashAssists ?? 0;
+        cur.totalDamage += dmg;
+        cur.kastRounds += kastR;
+        cur.clutchesWon += p.clutchesWon ?? 0;
+        if (p.finalTeam) cur.finalTeam = p.finalTeam;
       } else {
         playerMap.set(p.steamId, {
           name: p.name,
           matches: 1,
-          rounds: b.match.totalRounds,
+          rounds: rPlayed,
           kills: p.kills,
-          deaths: p.deaths
+          deaths: p.deaths,
+          assists: p.assists ?? 0,
+          flashAssists: p.flashAssists ?? 0,
+          totalDamage: dmg,
+          kastRounds: kastR,
+          clutchesWon: p.clutchesWon ?? 0,
+          finalTeam: p.finalTeam ?? 0
         });
+      }
+    }
+  }
+
+  // Fallback team detection from replay frames if finalTeam wasn't persisted in older bundles
+  if (matchId && subset.length === 1) {
+    const firstRound = subset[0].replayRounds[0];
+    const firstFrame = firstRound?.frames[0];
+    if (firstFrame) {
+      for (const pl of firstFrame.players) {
+        const entry = playerMap.get(pl.steamId);
+        if (entry && !entry.finalTeam && (pl.side === 2 || pl.side === 3)) {
+          entry.finalTeam = pl.side;
+        }
+      }
+    }
+  }
+
+  // Count multi-kills (2K+) per player across subset
+  const multiKillCounts = new Map<string, number>();
+  for (const b of subset) {
+    const byRoundPlayer = new Map<string, number>();
+    for (const ev of b.timelineEvents) {
+      if (ev.eventType !== 'Kill' || !ev.actorSteamId || ev.actorSteamId === '0') continue;
+      const k = `${ev.round}_${ev.actorSteamId}`;
+      byRoundPlayer.set(k, (byRoundPlayer.get(k) ?? 0) + 1);
+    }
+    for (const [key, cnt] of byRoundPlayer.entries()) {
+      if (cnt >= 2) {
+        const sid = key.split('_')[1];
+        multiKillCounts.set(sid, (multiKillCounts.get(sid) ?? 0) + 1);
       }
     }
   }
@@ -248,20 +350,32 @@ export function computeScoreboard(bundles: StoredMatchBundle[], matchId?: number
   const allShots = subset.flatMap((b) => b.shots);
   const allFlicks = subset.flatMap((b) => b.flicks);
   const allDuels = subset.flatMap((b) => b.duels);
+  const allHabits = subset.flatMap((b) => b.roundHabits);
 
   const rows: PlayerDetailedStats[] = Array.from(playerMap.entries()).map(([sid, info]) => {
     const shots = allShots.filter((s) => s.steamId === sid);
     const flicks = allFlicks.filter((f) => f.steamId === sid);
     const open = allDuels.filter((d) => d.playerSteamId === sid && d.isOpeningDuel);
+    const habits = allHabits.filter((h) => h.steamId === sid);
+
+    const openingWins = open.filter((d) => d.won).length;
+    const openingLosses = open.length - openingWins;
     const kdRatio = info.deaths === 0 ? info.kills : info.kills / info.deaths;
     const kpr = info.rounds === 0 ? 0 : info.kills / info.rounds;
+    const adr = info.rounds === 0 ? 0 : info.totalDamage / info.rounds;
+    const kastPct = pct(info.kastRounds, info.rounds);
     const hitShots = shots.filter((s) => s.didHit);
     const hsPct = pct(hitShots.filter((s) => s.wasHeadshot).length, Math.max(1, hitShots.length));
     const csPct = pct(shots.filter((s) => !s.isAbove34Pct).length, shots.length);
     const overPct = pct(flicks.filter((f) => f.classification === 'Overflick').length, flicks.length);
     const underPct = pct(flicks.filter((f) => f.classification === 'Underflick').length, flicks.length);
     const avgOver = flicks.length > 0 ? flicks.reduce((a, f) => a + Math.abs(f.overshootDeg ?? 0), 0) / flicks.length : 0;
-    const openWr = pct(open.filter((d) => d.won).length, open.length);
+    const openWr = pct(openingWins, open.length);
+
+    const tradeKills = habits.reduce((a, h) => a + (h.tradeKills ?? 0), 0);
+    const untradedDeaths = habits.reduce((a, h) => a + (h.untradedDeaths ?? 0), 0);
+    const enemiesBlinded = habits.reduce((a, h) => a + (h.enemiesBlinded ?? 0), 0);
+    const avgUnusedUtil = habits.length > 0 ? habits.reduce((a, h) => a + (h.unusedUtilityValue ?? 0), 0) / habits.length : 0;
 
     const norm = shots.filter((s) => (s.lossStreak ?? 0) < 3);
     const tilted = shots.filter((s) => (s.lossStreak ?? 0) >= 3);
@@ -281,6 +395,31 @@ export function computeScoreboard(bundles: StoredMatchBundle[], matchId?: number
       tiltDelta
     });
 
+    // Auto-detect CS2 Role Badge
+    const awpShots = shots.filter((s) => s.weapon.includes('awp')).length;
+    let roleBadge = 'Rifler';
+    if (shots.length >= 4 && awpShots / shots.length >= 0.35) roleBadge = 'AWPer';
+    else if (open.length >= Math.max(3, info.rounds * 0.22)) roleBadge = 'Entry';
+    else if (info.clutchesWon >= 2) roleBadge = 'Clutch';
+    else if (info.flashAssists >= 2 || enemiesBlinded >= Math.max(4, info.rounds * 0.35)) roleBadge = 'Support';
+    else if (tradeKills >= Math.max(3, info.rounds * 0.18)) roleBadge = 'Trader';
+
+    // Actionable Strengths & Leaks for player & teammates
+    const strengths: string[] = [];
+    const leaks: string[] = [];
+    if (csPct >= 82 && shots.length >= 5) strengths.push(`Crisp Counter-Strafe (${csPct.toFixed(0)}%)`);
+    if (adr >= 85) strengths.push(`High Damage (${adr.toFixed(0)} ADR)`);
+    if (kastPct >= 75) strengths.push(`Reliable KAST (${kastPct.toFixed(0)}%)`);
+    if (openWr >= 58 && open.length >= 3) strengths.push(`Strong Entry (${openingWins}-${openingLosses})`);
+    if (hsPct >= 52 && hitShots.length >= 5) strengths.push(`Headhunter (${hsPct.toFixed(0)}% HS)`);
+    if (tradeKills >= 3 && tradeKills >= untradedDeaths) strengths.push(`Great Trader (${tradeKills} trades)`);
+
+    if (csPct < 68 && shots.length >= 5) leaks.push(`Moving on 1st Shot (${(100 - csPct).toFixed(0)}%)`);
+    if (overPct >= 34 && flicks.length >= 5) leaks.push(`High Overflick (${overPct.toFixed(0)}%)`);
+    if (avgUnusedUtil >= 280) leaks.push(`Dying w/ $${avgUnusedUtil.toFixed(0)} Util`);
+    if (untradedDeaths >= 4 && untradedDeaths > tradeKills * 1.5) leaks.push(`Isolated Deaths (${untradedDeaths} untraded)`);
+    if (tiltDelta > 7) leaks.push(`Tilt Drop (-${tiltDelta.toFixed(0)}% CS)`);
+
     return {
       steamId: sid,
       playerName: info.name,
@@ -288,6 +427,12 @@ export function computeScoreboard(bundles: StoredMatchBundle[], matchId?: number
       totalRounds: info.rounds,
       kills: info.kills,
       deaths: info.deaths,
+      assists: info.assists,
+      flashAssists: info.flashAssists,
+      adr,
+      kastPct,
+      clutchesWon: info.clutchesWon,
+      multiKills: multiKillCounts.get(sid) ?? 0,
       kdRatio,
       killsPerRound: kpr,
       headshotPct: hsPct,
@@ -298,12 +443,22 @@ export function computeScoreboard(bundles: StoredMatchBundle[], matchId?: number
       underflickPct: underPct,
       avgOvershootDeg: avgOver,
       openingDuels: open.length,
+      openingWins,
+      openingLosses,
       openingDuelWinPct: openWr,
+      tradeKills,
+      untradedDeaths,
+      enemiesBlinded,
+      avgUnusedUtil,
       tiltCounterStrafeDelta: tiltDelta,
       score: breakdown.totalScore,
       grade: breakdown.grade,
       mvpCount: 0,
       isMvp: false,
+      finalTeam: info.finalTeam,
+      roleBadge,
+      strengths: strengths.slice(0, 2),
+      leaks: leaks.slice(0, 2),
       breakdown
     };
   });
@@ -560,7 +715,14 @@ export function normalizeRawBundle(raw: any): { bundle: Omit<StoredMatchBundle, 
         steamId: String(p.steamId),
         name: p.name ?? 'Player',
         kills: Number(p.kills ?? 0),
-        deaths: Number(p.deaths ?? 0)
+        deaths: Number(p.deaths ?? 0),
+        assists: Number(p.assists ?? 0),
+        flashAssists: Number(p.flashAssists ?? 0),
+        totalDamage: Number(p.totalDamage ?? 0),
+        kastRounds: Number(p.kastRounds ?? 0),
+        roundsPlayed: Number(p.roundsPlayed ?? 0),
+        clutchesWon: Number(p.clutchesWon ?? 0),
+        finalTeam: Number(p.finalTeam ?? 0)
       })),
       shots: (raw.shots ?? []).map((s: any) => ({
         matchId: 0,
@@ -688,15 +850,15 @@ export function normalizeRawBundle(raw: any): { bundle: Omit<StoredMatchBundle, 
         steamId: String(h.steamId ?? '0'),
         unusedUtilityValue: Number(h.unusedUtilityValue ?? 0),
         enemiesBlinded: Number(h.enemiesBlinded ?? 0),
-        enemyBlindSec: Number(h.enemyBlindSec ?? 0),
+        enemyBlindSec: Number(h.enemyBlindDurationSec ?? h.enemyBlindSec ?? 0),
         teamFlashes: Number(h.teamFlashes ?? 0),
         selfFlashes: Number(h.selfFlashes ?? 0),
         tradeKills: Number(h.tradeKills ?? 0),
         untradedDeaths: Number(h.untradedDeaths ?? 0),
         avgTtdMs: Number(h.avgTtdMs ?? 0),
-        tapCount: Number(h.tapCount ?? 0),
-        burstCount: Number(h.burstCount ?? 0),
-        sprayCount: Number(h.sprayCount ?? 0)
+        tapCount: Number(h.tapEngagements ?? h.tapCount ?? 0),
+        burstCount: Number(h.burstEngagements ?? h.burstCount ?? 0),
+        sprayCount: Number(h.sprayEngagements ?? h.sprayCount ?? 0)
       })),
       roundWinners
     },
@@ -715,12 +877,16 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
     { mapName: 'de_dust2', ct: 13, t: 11, res: 'Win' }
   ];
   const roster = [
-    { steamId: '76561198000000001', name: 'You (Entry)', side: 3 },
+    { steamId: '76561198000000001', name: 'You', side: 3 },
     { steamId: '76561198000000002', name: 'Kova', side: 3 },
     { steamId: '76561198000000003', name: 'Nexo', side: 3 },
-    { steamId: '76561198000000004', name: 'Vex', side: 2 },
-    { steamId: '76561198000000005', name: 'Raze', side: 2 },
-    { steamId: '76561198000000006', name: 'Drift', side: 2 }
+    { steamId: '76561198000000004', name: 'Sora', side: 3 },
+    { steamId: '76561198000000005', name: 'Jett', side: 3 },
+    { steamId: '76561198000000006', name: 'Vex', side: 2 },
+    { steamId: '76561198000000007', name: 'Raze', side: 2 },
+    { steamId: '76561198000000008', name: 'Drift', side: 2 },
+    { steamId: '76561198000000009', name: 'Mako', side: 2 },
+    { steamId: '76561198000000010', name: 'Zane', side: 2 }
   ];
   const weapons = ['weapon_ak47', 'weapon_m4a1_silencer', 'weapon_awp', 'weapon_deagle', 'weapon_usp_silencer'];
 
@@ -737,6 +903,7 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
 
     const killsByPlayer = new Map<string, number>();
     const deathsByPlayer = new Map<string, number>();
+    const assistsByPlayer = new Map<string, number>();
 
     let seed = (mIdx + 1) * 1337;
     const rand = () => {
@@ -744,62 +911,124 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
       return (seed - 1) / 2147483646;
     };
 
+    const callouts = meta.callouts.length >= 4 ? meta.callouts : [
+      { name: 'A Site', worldX: meta.posX + meta.scale * 350, worldY: meta.posY - meta.scale * 350 },
+      { name: 'B Site', worldX: meta.posX + meta.scale * 650, worldY: meta.posY - meta.scale * 350 },
+      { name: 'CT Spawn', worldX: meta.posX + meta.scale * 500, worldY: meta.posY - meta.scale * 220 },
+      { name: 'T Spawn', worldX: meta.posX + meta.scale * 500, worldY: meta.posY - meta.scale * 760 }
+    ];
+    const ctSpawn = callouts.find((c) => c.name.includes('CT')) ?? callouts[0];
+    const tSpawn = callouts.find((c) => c.name.includes('T Spawn')) ?? callouts[callouts.length - 1];
+    const targetSites = callouts.filter((c) => !c.name.includes('Spawn'));
+
     for (let r = 1; r <= Math.min(totalRounds, 12); r++) {
       const startTick = r * 4000;
-      const endTick = startTick + 2400;
+      const endTick = startTick + 1920;
       const lossStreak = r % 5 === 0 ? 3 : 0;
-      roundWinners[String(r)] = r <= cfg.ct / 2 ? 3 : 2;
+      roundWinners[String(r)] = r % 3 !== 0 ? 3 : 2;
+      const execSite = targetSites[r % Math.max(1, targetSites.length)] ?? callouts[0];
+
+      // Precompute realistic waypoints per player (spawn -> lane -> site hold / execute)
+      const playerPaths = roster.map((pl, pIdx) => {
+        const spawn = pl.side === 3 ? ctSpawn : tSpawn;
+        const spreadX = ((pIdx % 5) - 2) * 85;
+        const spreadY = (Math.floor(pIdx / 5) - 0.5) * 65;
+        const laneTarget = targetSites[(pIdx + r) % Math.max(1, targetSites.length)] ?? execSite;
+        const endTarget = pl.side === 2 ? execSite : pIdx % 2 === 0 ? execSite : laneTarget;
+        return {
+          x0: spawn.worldX + spreadX,
+          y0: spawn.worldY + spreadY,
+          xMid: (spawn.worldX + laneTarget.worldX) * 0.5 + spreadX * 0.6,
+          yMid: (spawn.worldY + laneTarget.worldY) * 0.5 + spreadY * 0.6,
+          x1: endTarget.worldX + spreadX * 0.9,
+          y1: endTarget.worldY + spreadY * 0.9,
+          deathFrame: pl.side === 2 && pIdx >= 7 && r % 2 === 1 ? 28 + (pIdx - 7) * 5 : pl.side === 3 && pIdx === 4 && r % 3 === 0 ? 30 : 999
+        };
+      });
 
       const frames: StoredMatchBundle['replayRounds'][number]['frames'] = [];
-      for (let f = 0; f <= 30; f++) {
-        const tick = startTick + f * 80;
-        const tNorm = f / 30;
+      const totalSteps = 48; // 40 ticks apart (~16Hz feel)
+      for (let f = 0; f <= totalSteps; f++) {
+        const tick = startTick + f * 40;
+        const tNorm = f / totalSteps;
         frames.push({
           tick,
           players: roster.map((pl, pIdx) => {
-            const baseX = meta.posX + meta.scale * (280 + pIdx * 80);
-            const baseY = meta.posY - meta.scale * (300 + (pl.side === 3 ? 120 : 520));
+            const path = playerPaths[pIdx];
+            const alive = f < path.deathFrame;
+            const clampT = alive ? tNorm : Math.min(tNorm, path.deathFrame / totalSteps);
+            let posX: number;
+            let posY: number;
+            let nextX: number;
+            let nextY: number;
+            if (clampT < 0.45) {
+              const u = clampT / 0.45;
+              posX = path.x0 + (path.xMid - path.x0) * u;
+              posY = path.y0 + (path.yMid - path.y0) * u;
+              nextX = path.xMid;
+              nextY = path.yMid;
+            } else {
+              const u = (clampT - 0.45) / 0.55;
+              posX = path.xMid + (path.x1 - path.xMid) * u;
+              posY = path.yMid + (path.y1 - path.yMid) * u;
+              nextX = path.x1;
+              nextY = path.y1;
+            }
+
+            // Face actual movement direction, then snap toward site/opponents during combat phase
+            let yaw: number;
+            if (clampT >= 0.52) {
+              const aimX = pl.side === 3 ? tSpawn.worldX * 0.35 + execSite.worldX * 0.65 : execSite.worldX;
+              const aimY = pl.side === 3 ? tSpawn.worldY * 0.35 + execSite.worldY * 0.65 : execSite.worldY;
+              yaw = (Math.atan2(aimY - posY, aimX - posX) * 180) / Math.PI;
+            } else {
+              yaw = (Math.atan2(nextY - posY, nextX - posX) * 180) / Math.PI;
+            }
+
+            const firing = alive && (f === 26 + (pIdx % 4) || f === 33 + (pIdx % 3));
             return {
               steamId: pl.steamId,
               name: pl.name,
               side: pl.side,
-              posX: baseX + Math.sin(tNorm * 3 + pIdx) * 420,
-              posY: baseY + (pl.side === 3 ? -1 : 1) * tNorm * 520,
-              yaw: pl.side === 3 ? 270 : 90,
-              health: f > 22 && pIdx === 4 ? 0 : 100,
-              isAlive: !(f > 22 && pIdx === 4),
-              isFiring: f === 15 || f === 22,
-              activeWeapon: weapons[pIdx % weapons.length],
-              utilityMask: pl.side === 3 ? 35 : 73
+              posX: Math.round(posX * 10) / 10,
+              posY: Math.round(posY * 10) / 10,
+              yaw: Math.round(yaw * 10) / 10,
+              health: !alive ? 0 : f > 24 && pIdx % 3 === 1 ? 42 : 100,
+              isAlive: alive,
+              isFiring: firing,
+              activeWeapon: pl.side === 3 ? (pIdx === 1 ? 'weapon_awp' : 'weapon_m4a1_silencer') : (pIdx === 6 ? 'weapon_awp' : 'weapon_ak47'),
+              utilityMask: pl.side === 3 ? 35 : pIdx === 5 ? 73 : 11
             };
           })
         });
       }
       replayRounds.push({ matchId: 0, round: r, startTick, endTick, frames });
 
-      for (const pl of roster) {
-        const speedRatio = lossStreak >= 3 ? 0.18 + rand() * 0.35 : 0.08 + rand() * 0.32;
-        const weapon = weapons[Math.floor(rand() * weapons.length)];
-        const didHit = rand() > 0.35;
+      for (let pIdx = 0; pIdx < roster.length; pIdx++) {
+        const pl = roster[pIdx];
+        const skillBias = pIdx === 0 ? -0.05 : pIdx === 1 ? -0.03 : pIdx === 3 ? 0.08 : 0;
+        const speedRatio = Math.max(0.02, (lossStreak >= 3 ? 0.19 : 0.09) + skillBias + rand() * 0.31);
+        const weapon = weapons[pIdx % weapons.length];
+        const didHit = rand() > 0.34;
         shots.push({
           matchId: 0,
           round: r,
-          tick: startTick + 900 + Math.floor(rand() * 800),
+          tick: startTick + 900 + Math.floor(rand() * 700),
           steamId: pl.steamId,
           weapon,
           speedRatio,
           isAbove34Pct: speedRatio > 0.34,
           didHit,
           hitEnemy: didHit,
-          wasHeadshot: didHit && rand() > 0.45,
+          wasHeadshot: didHit && rand() > 0.44,
           lossStreak
         });
 
-        const overshoot = (rand() - 0.45) * 6;
+        const overshoot = (rand() - 0.46) * 5.6;
         flicks.push({
           matchId: 0,
           round: r,
-          tick: startTick + 1000,
+          tick: startTick + 1020,
           steamId: pl.steamId,
           weapon,
           overshootDeg: overshoot,
@@ -811,32 +1040,34 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
         roundHabits.push({
           round: r,
           steamId: pl.steamId,
-          unusedUtilityValue: Math.round(rand() * 500),
-          enemiesBlinded: rand() > 0.65 ? 1 : 0,
-          enemyBlindSec: 1.8,
-          teamFlashes: rand() > 0.9 ? 1 : 0,
+          unusedUtilityValue: Math.round(rand() * (pIdx === 3 ? 650 : 380)),
+          enemiesBlinded: rand() > 0.58 ? 1 : 0,
+          enemyBlindSec: 1.9,
+          teamFlashes: rand() > 0.92 ? 1 : 0,
           selfFlashes: 0,
-          tradeKills: rand() > 0.65 ? 1 : 0,
-          untradedDeaths: rand() > 0.7 ? 1 : 0,
-          avgTtdMs: 420 + Math.round(rand() * 240),
+          tradeKills: rand() > 0.68 ? 1 : 0,
+          untradedDeaths: rand() > 0.74 ? 1 : 0,
+          avgTtdMs: 390 + Math.round(rand() * 230),
           tapCount: 2,
           burstCount: 3,
           sprayCount: 2
         });
       }
 
-      // Add a kill duel per round
-      const killer = roster[Math.floor(rand() * 3)];
-      const victim = roster[3 + Math.floor(rand() * 3)];
-      const kWeapon = weapons[Math.floor(rand() * 3)];
-      const kTick = startTick + 1200;
-      const px = meta.posX + meta.scale * (360 + rand() * 320);
-      const py = meta.posY - meta.scale * (320 + rand() * 320);
-      const ex = px + (rand() - 0.5) * 600;
-      const ey = py + (rand() - 0.5) * 600;
+      // Add opening + trade kills per round
+      const killer = roster[Math.floor(rand() * 5)];
+      const victim = roster[5 + Math.floor(rand() * 5)];
+      const assister = roster[(roster.indexOf(killer) + 1) % 5];
+      const kWeapon = killer.side === 3 ? 'weapon_m4a1_silencer' : 'weapon_ak47';
+      const kTick = startTick + 1120;
+      const px = execSite.worldX + (rand() - 0.5) * 260;
+      const py = execSite.worldY + (rand() - 0.5) * 260;
+      const ex = px + (rand() - 0.5) * 420;
+      const ey = py + (rand() - 0.5) * 420;
 
       killsByPlayer.set(killer.steamId, (killsByPlayer.get(killer.steamId) ?? 0) + 1);
       deathsByPlayer.set(victim.steamId, (deathsByPlayer.get(victim.steamId) ?? 0) + 1);
+      if (rand() > 0.45) assistsByPlayer.set(assister.steamId, (assistsByPlayer.get(assister.steamId) ?? 0) + 1);
 
       duels.push({
         matchId: 0,
@@ -855,6 +1086,25 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
         weapon: kWeapon,
         lossStreak
       });
+
+      duels.push({
+        matchId: 0,
+        round: r,
+        tick: kTick,
+        mapName: cfg.mapName,
+        side: victim.side === 3 ? 'CT' : 'T',
+        isOpeningDuel: true,
+        won: false,
+        playerSteamId: victim.steamId,
+        enemySteamId: killer.steamId,
+        playerX: ex,
+        playerY: ey,
+        enemyX: px,
+        playerZ: 0,
+        enemyY: py,
+        weapon: 'weapon_ak47',
+        lossStreak
+      } as any);
 
       timelineEvents.push({
         id: r,
@@ -896,20 +1146,32 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
         mapDisplayName: meta.displayName,
         playedAt,
         playedAtLocalText,
-        source: 'Sample',
+        source: 'Premier',
         scoreCt: cfg.ct,
         scoreT: cfg.t,
         matchResult: cfg.res,
         totalRounds,
-        customNote: 'Sample Demo',
-        dropdownLabel: `${meta.displayName} • ${playedAtLocalText} • ${cfg.ct}-${cfg.t} ${cfg.res[0]} (Sample) — Sample Demo`
+        customNote: '5v5 Squad Sample',
+        dropdownLabel: `${meta.displayName} • ${playedAtLocalText} • ${cfg.ct}-${cfg.t} ${cfg.res[0]} (Premier)`
       },
-      players: roster.map((pl) => ({
-        steamId: pl.steamId,
-        name: pl.name,
-        kills: (killsByPlayer.get(pl.steamId) ?? 0) + 10,
-        deaths: (deathsByPlayer.get(pl.steamId) ?? 0) + 8
-      })),
+      players: roster.map((pl, idx) => {
+        const k = (killsByPlayer.get(pl.steamId) ?? 0) + (idx === 0 ? 15 : idx < 5 ? 11 + (idx % 3) * 2 : 10 + (idx % 3) * 2);
+        const d = (deathsByPlayer.get(pl.steamId) ?? 0) + (idx === 0 ? 11 : 12 + (idx % 4));
+        const a = (assistsByPlayer.get(pl.steamId) ?? 0) + 3 + (idx % 4);
+        return {
+          steamId: pl.steamId,
+          name: pl.name,
+          kills: k,
+          deaths: d,
+          assists: a,
+          flashAssists: idx === 2 || idx === 7 ? 3 : idx % 2,
+          totalDamage: Math.round(k * 94 + a * 24),
+          kastRounds: Math.min(totalRounds, Math.round(totalRounds * (idx === 0 ? 0.81 : 0.68 + (idx % 4) * 0.04))),
+          roundsPlayed: totalRounds,
+          clutchesWon: idx === 0 || idx === 4 ? 1 : 0,
+          finalTeam: pl.side
+        };
+      }),
       shots,
       flicks,
       duels,

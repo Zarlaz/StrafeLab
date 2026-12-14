@@ -162,10 +162,17 @@ export function getMapMeta(mapName?: string): MapMetadata {
 export const STAT_GLOSSARY: StatDefinition[] = [
   {
     key: 'score',
-    title: 'Player Rating (0–100)',
+    title: 'StrafeLab Rating (0–100)',
     category: 'Overall',
-    whatItRepresents: 'Composite skill rating combining Combat (30), Opening Duels (20), Counter-Strafe (20), Aim (15), and Composure (15).',
-    howItIsMeasured: 'Weighted sum of K/D + KPR + HS%, opening duel winrate, first-shot velocity accuracy, flick precision, and tilt resistance.'
+    whatItRepresents: 'Composite CS2 rating combining Combat (30), Opening Duels (20), Counter-Strafe (20), Aim (15), and Composure (15).',
+    howItIsMeasured: 'Weighted sum of ADR/KAST/K-D/HS%, entry duel winrate, first-shot velocity accuracy, flick precision, and tilt resistance.'
+  },
+  {
+    key: 'adr_kast',
+    title: 'ADR & KAST %',
+    category: 'Impact',
+    whatItRepresents: 'ADR is Average Damage per Round (health-clamped 0–100 per hit). KAST % is the share of rounds where you contributed or survived.',
+    howItIsMeasured: 'KAST counts every round with a Kill, Assist, Survival, or Traded death (teammate avenges you within 3.5s).'
   },
   {
     key: 'counter_strafe',

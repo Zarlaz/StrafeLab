@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Play, Users, Flame, AlertTriangle, Trash2, Edit3, Check, FileText } from 'lucide-react';
+import { Play, Users, Flame, AlertTriangle, Trash2, Edit3, Check, FileText, Trophy } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { api, MapPoolStat, MatchHighlight, MatchRecord, MatchTrendPoint, OverviewMetrics } from '../api/client';
+import { api, MapPoolStat, MatchHighlight, MatchRecord, MatchTrendPoint, OverviewMetrics, PlayerDetailedStats } from '../api/client';
 import { EmptyOnboarding, ErrorBanner, LoadingSkeleton } from '../components/PageFeedback';
 import MatchDetailModal from '../components/MatchDetailModal';
 
@@ -11,6 +11,7 @@ interface Props {
   refreshKey: number;
   onOpenReplay: (matchId: number, round?: number, tick?: number) => void;
   onOpenScoreboard: (matchId: number) => void;
+  onSelectPlayer?: (steamId: string) => void;
   onDataChanged: () => void;
   onImportClick?: () => void;
   onLoadSample?: () => void;
@@ -23,6 +24,7 @@ export default function OverviewPage({
   refreshKey,
   onOpenReplay,
   onOpenScoreboard,
+  onSelectPlayer,
   onDataChanged,
   onImportClick,
   onLoadSample,
@@ -35,6 +37,7 @@ export default function OverviewPage({
     highlights: MatchHighlight[];
     matches: MatchRecord[];
   } | null>(null);
+  const [squad, setSquad] = useState<PlayerDetailedStats[]>([]);
   const [error, setError] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
   const [editingNoteId, setEditingNoteId] = useState<number | null>(null);
@@ -43,8 +46,11 @@ export default function OverviewPage({
 
   useEffect(() => {
     setError('');
-    api.overview(steamId, timeframe)
-      .then(setData)
+    Promise.all([api.overview(steamId, timeframe), api.players()])
+      .then(([ov, pl]) => {
+        setData(ov);
+        setSquad(pl.scoreboard.slice(0, 5));
+      })
       .catch((e) => setError(e?.message || 'Failed to load overview analytics'));
   }, [steamId, timeframe, refreshKey, reloadTick]);
 
@@ -78,32 +84,128 @@ export default function OverviewPage({
   };
   const tiltDrop = tilt.normalCounterStrafePct - tilt.tiltedCounterStrafePct;
 
+  const adrVal = m.adr ?? 0;
+  const kastVal = m.kastPct ?? 0;
+  const csVal = m.counterStrafeAccuracyPct ?? 0;
+  const openVal = m.openingDuelWinratePct ?? 0;
+  const overVal = m.overflickPct ?? 0;
+
   return (
-    <div className="space-y-6">
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <KpiCard title="Matches Analyzed" value={String(m.totalMatches ?? 0)} sub={`${m.totalFirstShots ?? 0} first-shot duels`} accent="text-sky-400" />
-        <KpiCard title="Counter-Strafe Acc" value={`${(m.counterStrafeAccuracyPct ?? 0).toFixed(1)}%`} sub="<= 34% weapon max speed" accent="text-emerald-400" />
-        <KpiCard title="Overflick Rate" value={`${(m.overflickPct ?? 0).toFixed(1)}%`} sub={`Avg overshoot ${(m.avgOvershootDeg ?? 0).toFixed(2)}°`} accent="text-amber-400" />
-        <KpiCard title="Opening Duel WR" value={`${(m.openingDuelWinratePct ?? 0).toFixed(1)}%`} sub={`${m.openingDuelsTotal ?? 0} opening duels`} accent="text-violet-400" />
+    <div className="space-y-5">
+      {/* 6-Card Pro CS2 KPI Grid with Benchmark Tiers */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+        <KpiCard
+          title="ADR"
+          value={adrVal.toFixed(1)}
+          sub={`${(m.kdRatio ?? 0).toFixed(2)} K/D • ${(m.headshotPct ?? 0).toFixed(0)}% HS`}
+          accent="text-sky-400"
+          badge={adrVal >= 85 ? ['Elite', 'emerald'] : adrVal >= 72 ? ['Solid', 'sky'] : ['Low', 'amber']}
+        />
+        <KpiCard
+          title="KAST %"
+          value={`${kastVal.toFixed(1)}%`}
+          sub="Kill/Assist/Survive/Trade"
+          accent="text-cyan-300"
+          badge={kastVal >= 74 ? ['Strong', 'emerald'] : kastVal >= 66 ? ['Avg', 'sky'] : ['Isolated', 'amber']}
+        />
+        <KpiCard
+          title="Counter-Strafe"
+          value={`${csVal.toFixed(1)}%`}
+          sub={`${m.totalFirstShots ?? 0} first-shot duels`}
+          accent="text-emerald-400"
+          badge={csVal >= 82 ? ['Crisp', 'emerald'] : csVal >= 70 ? ['Solid', 'sky'] : ['Moving', 'amber']}
+        />
+        <KpiCard
+          title="Entry Winrate"
+          value={`${openVal.toFixed(1)}%`}
+          sub={`${m.openingDuelsTotal ?? 0} opening duels`}
+          accent="text-violet-400"
+          badge={openVal >= 55 ? ['Impact', 'emerald'] : openVal >= 47 ? ['Even', 'sky'] : ['Leak', 'amber']}
+        />
+        <KpiCard
+          title="Overflick Rate"
+          value={`${overVal.toFixed(1)}%`}
+          sub={`Avg ${(m.avgOvershootDeg ?? 0).toFixed(2)}° overshoot`}
+          accent="text-amber-400"
+          badge={overVal <= 22 ? ['Locked', 'emerald'] : overVal <= 33 ? ['Normal', 'sky'] : ['High', 'amber']}
+        />
+        <KpiCard
+          title="Impact & Matches"
+          value={`${m.totalMatches ?? 0}g`}
+          sub={`${m.multiKills ?? 0} 3K+ • ${m.clutchesWon ?? 0} Clutches`}
+          accent="text-rose-400"
+        />
       </div>
+
+      {/* Squad & Teammates Quick Cards */}
+      {squad.length > 0 && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+          <div className="mb-3 flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Squad &amp; Top Players</h2>
+              <p className="text-[11px] text-slate-400">Tap any player to focus dashboard stats on them</p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+            {squad.map((p) => {
+              const active = steamId === p.steamId;
+              return (
+                <button
+                  key={p.steamId}
+                  onClick={() => onSelectPlayer?.(active ? '' : p.steamId)}
+                  className={`flex flex-col justify-between rounded-xl border p-3 text-left transition ${
+                    active
+                      ? 'border-sky-500 bg-sky-500/15 ring-1 ring-sky-500/30'
+                      : 'border-slate-800 bg-slate-950/70 hover:border-slate-700 hover:bg-slate-900'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {p.isMvp && <Trophy className="h-3.5 w-3.5 shrink-0 text-amber-400" />}
+                      <span className="truncate text-xs font-bold text-white">{p.playerName}</span>
+                    </div>
+                    <span className="shrink-0 rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-sky-300">
+                      {p.score.toFixed(0)} {p.grade}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between text-[10.5px] text-slate-400">
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-medium text-slate-300">{p.roleBadge}</span>
+                    <span className="font-mono text-slate-300">
+                      {p.adr.toFixed(0)} ADR • {p.kastPct.toFixed(0)}% KAST
+                    </span>
+                  </div>
+                  {(p.strengths[0] || p.leaks[0]) && (
+                    <div className="mt-1.5 truncate text-[10px]">
+                      {p.strengths[0] ? (
+                        <span className="text-emerald-400">✓ {p.strengths[0]}</span>
+                      ) : (
+                        <span className="text-amber-400">⚠ {p.leaks[0]}</span>
+                      )}
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Trend Chart + Tilt Detector */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 lg:col-span-2">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-1">
             <h2 className="text-sm font-semibold text-white">Mechanics Trend (Recent Matches)</h2>
-            <span className="text-xs text-slate-400">Counter-Strafe % vs Opening WR %</span>
+            <span className="text-xs text-slate-400">Counter-Strafe % vs Entry WR %</span>
           </div>
-          <div className="h-56">
+          <div className="h-52 sm:h-56">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={trends}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <YAxis domain={[0, 100]} tick={{ fill: '#94a3b8', fontSize: 11 }} />
+                <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 10 }} />
+                <YAxis domain={[0, 100]} tick={{ fill: '#94a3b8', fontSize: 11 }} width={30} />
                 <Tooltip contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #334155', borderRadius: 8 }} />
                 <Line type="monotone" dataKey="counterStrafePct" name="Counter-Strafe %" stroke="#38bdf8" strokeWidth={2.5} dot={{ r: 3 }} />
-                <Line type="monotone" dataKey="openingWinPct" name="Opening WR %" stroke="#a855f7" strokeWidth={2} dot={{ r: 3 }} />
+                <Line type="monotone" dataKey="openingWinPct" name="Entry WR %" stroke="#a855f7" strokeWidth={2} dot={{ r: 3 }} />
               </LineChart>
             </ResponsiveContainer>
           </div>
@@ -116,12 +218,12 @@ export default function OverviewPage({
               Tilt Detector (3+ Loss Streak)
             </div>
             <p className="text-xs text-slate-400">
-              Compares your mechanics during normal rounds vs tilted rounds after losing 3+ straight.
+              Compares mechanics during normal rounds vs tilted rounds after losing 3+ straight.
             </p>
             <div className="mt-4 space-y-3">
               <TiltRow label="Counter-Strafe" normal={tilt.normalCounterStrafePct} tilted={tilt.tiltedCounterStrafePct} />
               <TiltRow label="Overflick Rate" normal={tilt.normalOverflickPct} tilted={tilt.tiltedOverflickPct} invert />
-              <TiltRow label="Opening Winrate" normal={tilt.normalOpeningWinPct} tilted={tilt.tiltedOpeningWinPct} />
+              <TiltRow label="Entry Winrate" normal={tilt.normalOpeningWinPct} tilted={tilt.tiltedOpeningWinPct} />
             </div>
           </div>
           <div className={`mt-4 rounded-lg px-3 py-2 text-xs font-medium ${tiltDrop > 6 ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'}`}>
@@ -135,17 +237,17 @@ export default function OverviewPage({
       {/* Map Pool + Highlights */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-          <h2 className="mb-3 text-sm font-semibold text-white">Map Pool (Premier Ban Helper)</h2>
+          <h2 className="mb-3 text-sm font-semibold text-white">Map Pool (Premier Veto Helper)</h2>
           <div className="space-y-2">
             {mapPool.map((mp) => (
-              <div key={mp.mapName} className="flex items-center justify-between rounded-lg bg-slate-950/60 px-3 py-2 text-xs">
+              <div key={mp.mapName} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-950/60 px-3 py-2 text-xs">
                 <div>
                   <span className="font-semibold text-white">{mp.displayName}</span>
                   <span className="ml-2 text-slate-400">{mp.wins}W-{mp.losses}L ({mp.matches}g)</span>
                 </div>
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-3">
                   <span className="text-sky-400">CS {(mp.counterStrafePct ?? 0).toFixed(0)}%</span>
-                  <span className="text-violet-300">Open {(mp.openingWinPct ?? 0).toFixed(0)}%</span>
+                  <span className="text-violet-300">Entry {(mp.openingWinPct ?? 0).toFixed(0)}%</span>
                   <span className={`font-bold ${mp.winratePct >= 55 ? 'text-emerald-400' : mp.winratePct < 45 ? 'text-red-400' : 'text-amber-300'}`}>
                     {(mp.winratePct ?? 0).toFixed(0)}% WR
                   </span>
@@ -163,17 +265,17 @@ export default function OverviewPage({
           </div>
           <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
             {highlights.map((h, i) => (
-              <div key={i} className="flex items-center justify-between rounded-lg bg-slate-950/60 px-3 py-2 text-xs">
-                <div className="flex items-center gap-2.5">
-                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-bold text-amber-300">{h.tag}</span>
-                  <div>
-                    <div className="font-semibold text-white">{h.playerName}</div>
-                    <div className="text-[11px] text-slate-400">{h.mapDisplayName} • Round {h.round} • {h.playedAtText}</div>
+              <div key={i} className="flex items-center justify-between gap-2 rounded-lg bg-slate-950/60 px-3 py-2 text-xs">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 font-bold text-amber-300">{h.tag}</span>
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold text-white">{h.playerName}</div>
+                    <div className="truncate text-[11px] text-slate-400">{h.mapDisplayName} • R{h.round} • {h.playedAtText}</div>
                   </div>
                 </div>
                 <button
                   onClick={() => onOpenReplay(h.matchId, h.round, Math.max(0, h.firstKillTick - 96))}
-                  className="flex items-center gap-1 rounded-md bg-sky-500/15 px-2.5 py-1 font-medium text-sky-300 hover:bg-sky-500/25"
+                  className="flex shrink-0 items-center gap-1 rounded-md bg-sky-500/15 px-2.5 py-1 font-medium text-sky-300 hover:bg-sky-500/25"
                 >
                   <Play className="h-3 w-3" /> Watch
                 </button>
@@ -192,8 +294,8 @@ export default function OverviewPage({
             const res = mt.matchResult || 'Unknown';
             const isEditing = editingNoteId === mt.id;
             return (
-              <div key={mt.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-950/60 px-3.5 py-2.5 text-xs">
-                <div className="flex flex-wrap items-center gap-3">
+              <div key={mt.id} className="flex flex-col justify-between gap-2.5 rounded-lg bg-slate-950/60 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <span className={`rounded px-2 py-0.5 font-bold ${
                     res === 'Win' ? 'bg-emerald-500/20 text-emerald-300' :
                     res === 'Loss' ? 'bg-red-500/20 text-red-300' : 'bg-slate-700 text-slate-300'
@@ -236,7 +338,7 @@ export default function OverviewPage({
                     </div>
                   )}
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     onClick={() => setDetailMatchId(mt.id)}
                     className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700"
@@ -255,13 +357,13 @@ export default function OverviewPage({
                     onClick={() => onOpenScoreboard(mt.id)}
                     className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700"
                   >
-                    <Users className="h-3 w-3" /> Scoreboard
+                    <Users className="h-3 w-3" /> Squads
                   </button>
                   <button
                     onClick={() => onOpenReplay(mt.id)}
                     className="flex items-center gap-1 rounded-md bg-sky-500 px-2.5 py-1 font-semibold text-slate-950 hover:bg-sky-400"
                   >
-                    <Play className="h-3 w-3" /> 2D Replay
+                    <Play className="h-3 w-3" /> Replay
                   </button>
                   <button
                     onClick={async () => {
@@ -292,12 +394,34 @@ export default function OverviewPage({
   );
 }
 
-function KpiCard({ title, value, sub, accent }: { title: string; value: string; sub: string; accent: string }) {
+function KpiCard({
+  title,
+  value,
+  sub,
+  accent,
+  badge
+}: {
+  title: string;
+  value: string;
+  sub: string;
+  accent: string;
+  badge?: [string, 'emerald' | 'sky' | 'amber'];
+}) {
+  const badgeCls =
+    badge?.[1] === 'emerald'
+      ? 'bg-emerald-500/15 text-emerald-300'
+      : badge?.[1] === 'sky'
+        ? 'bg-sky-500/15 text-sky-300'
+        : 'bg-amber-500/15 text-amber-300';
+
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-      <div className="text-xs font-medium text-slate-400">{title}</div>
-      <div className={`mt-1 text-2xl font-bold ${accent}`}>{value}</div>
-      <div className="mt-1 text-[11px] text-slate-500">{sub}</div>
+    <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5">
+      <div className="flex items-center justify-between gap-1">
+        <span className="truncate text-[11px] font-medium text-slate-400">{title}</span>
+        {badge && <span className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-bold ${badgeCls}`}>{badge[0]}</span>}
+      </div>
+      <div className={`mt-1 text-xl font-bold sm:text-2xl ${accent}`}>{value}</div>
+      <div className="mt-0.5 truncate text-[10.5px] text-slate-500">{sub}</div>
     </div>
   );
 }

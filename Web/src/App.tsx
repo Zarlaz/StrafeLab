@@ -8,9 +8,11 @@ import {
   LayoutDashboard,
   Loader2,
   Map as MapIcon,
+  Menu,
   Play,
   Settings,
   ShieldCheck,
+  Star,
   Upload,
   Users,
   X,
@@ -85,7 +87,7 @@ class ErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="flex h-screen w-screen items-center justify-center bg-slate-950 p-6 text-slate-100">
+        <div className="flex h-dvh w-screen items-center justify-center bg-slate-950 p-6 text-slate-100">
           <div className="max-w-md space-y-4 rounded-2xl border border-red-500/40 bg-slate-900 p-6 shadow-2xl">
             <div className="text-lg font-bold text-red-400">Something went wrong</div>
             <div className="rounded-lg bg-slate-950 p-3 font-mono text-xs text-slate-300">
@@ -109,12 +111,14 @@ function AppShell() {
   const initial = parseHashState();
   const [tab, setTab] = useState<NavTab>(initial.tab);
   const [steamId, setSteamId] = useState<string>(initial.steamId ?? '');
+  const [primarySteamId, setPrimarySteamId] = useState<string>('');
   const [timeframe, setTimeframe] = useState<string>(initial.timeframe ?? 'all');
   const [players, setPlayers] = useState<ParsedPlayerInfo[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [statusMsg, setStatusMsg] = useState<string>('');
   const [busy, setBusy] = useState(false);
   const [decodeVoiceAudio, setDecodeVoiceAudio] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [uploadQueue, setUploadQueue] = useState<QueueItem[]>([]);
@@ -144,8 +148,9 @@ function AppShell() {
   // Auto-load PrimarySteamId on boot
   useEffect(() => {
     api.settings().then((s) => {
-      if (!initial.steamId && s.steamId) {
-        setSteamId(s.steamId);
+      if (s.steamId) {
+        setPrimarySteamId(s.steamId);
+        if (!initial.steamId) setSteamId(s.steamId);
       }
     }).catch(() => {});
   }, []);
@@ -183,7 +188,7 @@ function AppShell() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  // Subscribe to WASM Web Worker live parse progress
+  // Subscribe to WASM live parse progress
   useEffect(() => {
     return api.onParseProgress((data) => {
       setUploadQueue((prev) =>
@@ -204,7 +209,8 @@ function AppShell() {
 
   const handleLoadSample = async () => {
     setBusy(true);
-    setStatusMsg('Loading sample matches...');
+    setMobileDrawerOpen(false);
+    setStatusMsg('Loading 5v5 squad sample matches...');
     try {
       const res = await api.loadSampleData();
       setStatusMsg(`Loaded ${res.loaded} sample matches`);
@@ -217,6 +223,7 @@ function AppShell() {
   };
 
   const handleUploadDemos = async (fileList: FileList | File[]) => {
+    setMobileDrawerOpen(false);
     const demFiles = Array.from(fileList).filter((f) => f.name.toLowerCase().endsWith('.dem'));
     if (demFiles.length === 0) {
       setStatusMsg('Please select one or more .dem files.');
@@ -283,19 +290,82 @@ function AppShell() {
     setTab('overview');
   }, []);
 
-  const navItems: { id: NavTab; label: string; icon: any }[] = [
-    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'replay', label: '2D Replay', icon: Play },
-    { id: 'players', label: 'Players', icon: Users },
-    { id: 'mechanics', label: 'Mechanics', icon: Crosshair },
-    { id: 'habits', label: 'Habit Lab', icon: Flame },
-    { id: 'radar', label: 'Radar', icon: MapIcon },
-    { id: 'settings', label: 'Settings', icon: Settings }
+  const navItems: { id: NavTab; label: string; shortLabel: string; icon: any }[] = [
+    { id: 'overview', label: 'Overview', shortLabel: 'Overview', icon: LayoutDashboard },
+    { id: 'replay', label: '2D Replay', shortLabel: 'Replay', icon: Play },
+    { id: 'players', label: 'Squad & Players', shortLabel: 'Squad', icon: Users },
+    { id: 'mechanics', label: 'Mechanics', shortLabel: 'Aim/CS', icon: Crosshair },
+    { id: 'habits', label: 'Habit Lab', shortLabel: 'Habits', icon: Flame },
+    { id: 'radar', label: 'Radar & Duels', shortLabel: 'Radar', icon: MapIcon },
+    { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings }
   ];
+
+  const currentTabTitle = navItems.find((n) => n.id === tab)?.label ?? tab;
+
+  // Quick Squad Pills: put PrimarySteamId first if known, followed by top players
+  const quickSquad = React.useMemo(() => {
+    const ordered = [...players];
+    if (primarySteamId) {
+      ordered.sort((a, b) => (a.steamId === primarySteamId ? -1 : b.steamId === primarySteamId ? 1 : 0));
+    }
+    return ordered.slice(0, 6);
+  }, [players, primarySteamId]);
+
+  const showFilterBar = tab === 'overview' || tab === 'mechanics' || tab === 'habits' || tab === 'radar';
+
+  const sidebarActionBlock = (
+    <div className="space-y-2 border-t border-slate-800/80 p-3">
+      <div
+        className="flex w-full items-center justify-between rounded-md bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300"
+        title="100% client-side: demos parse locally in your browser via WebAssembly and stay in IndexedDB"
+      >
+        <span className="flex items-center gap-1.5">
+          <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+          Local Browser Mode
+        </span>
+        <span className="font-mono text-[10px]">WASM</span>
+      </div>
+
+      <button
+        disabled={busy}
+        onClick={() => fileInputRef.current?.click()}
+        className="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-50"
+        title="Select one or multiple .dem files (or drag-and-drop onto the window)"
+      >
+        <Upload className="h-3.5 w-3.5" />
+        Import .dem Files
+      </button>
+      <label
+        className="flex cursor-pointer items-center gap-2 px-1 text-[11px] text-slate-400 hover:text-slate-200"
+        title="Enable to decode Faceit/community voice comms to .wav (slower in browser)"
+      >
+        <input
+          type="checkbox"
+          checked={decodeVoiceAudio}
+          onChange={(e) => setDecodeVoiceAudio(e.target.checked)}
+          className="accent-sky-500"
+        />
+        Decode Voice Audio (slower)
+      </label>
+      <button
+        disabled={busy}
+        onClick={handleLoadSample}
+        className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-700/80 disabled:opacity-50"
+      >
+        <Database className="h-3.5 w-3.5" />
+        Load Sample Data
+      </button>
+      {statusMsg && (
+        <div className="rounded-md bg-slate-800/90 px-2.5 py-1.5 text-[11px] text-sky-300">
+          {statusMsg}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div
-      className="relative flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100"
+      className="relative flex h-dvh w-screen flex-col overflow-hidden bg-slate-950 text-slate-100 lg:flex-row"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -313,29 +383,133 @@ function AppShell() {
         }
       }}
     >
+      {/* Hidden Global File Input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".dem"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) handleUploadDemos(e.target.files);
+          e.target.value = '';
+        }}
+      />
+
       {/* Window-Wide Drag & Drop Overlay */}
       {isDraggingFiles && (
         <div
           onDragLeave={() => setIsDraggingFiles(false)}
-          className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm"
+          className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
         >
-          <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-sky-400 bg-slate-900/90 px-12 py-10 text-center shadow-2xl">
+          <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-sky-400 bg-slate-900/90 px-8 py-8 text-center shadow-2xl sm:px-12 sm:py-10">
             <Upload className="h-10 w-10 text-sky-400" />
-            <div className="text-lg font-bold text-white">Drop CS2 .dem Files Anywhere</div>
-            <div className="text-xs text-slate-400">You can drop multiple demos at once — they will parse sequentially with live progress.</div>
+            <div className="text-base font-bold text-white sm:text-lg">Drop CS2 .dem Files Anywhere</div>
+            <div className="text-xs text-slate-400">Parsed 100% locally in your browser — zero uploads.</div>
           </div>
         </div>
       )}
 
-      {/* Sidebar */}
-      <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800/80 bg-slate-900/70">
+      {/* Mobile / Tablet Top Navbar (< lg) */}
+      <div className="flex shrink-0 items-center justify-between border-b border-slate-800/80 bg-slate-900/90 px-3.5 py-2.5 lg:hidden">
+        <div className="flex items-center gap-2.5">
+          <button
+            onClick={() => setMobileDrawerOpen(true)}
+            className="rounded-lg border border-slate-800 bg-slate-950 p-1.5 text-slate-200 hover:bg-slate-800"
+            aria-label="Open menu"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-indigo-600">
+            <Activity className="h-4 w-4 text-white" />
+          </div>
+          <div>
+            <div className="text-xs font-bold leading-tight text-white">StrafeLab</div>
+            <div className="text-[10px] text-sky-300">{currentTabTitle}</div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            disabled={busy}
+            onClick={() => fileInputRef.current?.click()}
+            className="flex items-center gap-1.5 rounded-lg bg-sky-500 px-2.5 py-1.5 text-[11px] font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            Import
+          </button>
+          <button
+            onClick={() => setTab('settings')}
+            className={`rounded-lg p-1.5 ${tab === 'settings' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}
+            aria-label="Settings"
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Mobile Slide-Over Drawer */}
+      {mobileDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex bg-slate-950/75 backdrop-blur-xs lg:hidden"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMobileDrawerOpen(false);
+          }}
+        >
+          <div className="flex h-full w-64 flex-col border-r border-slate-800 bg-slate-900 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3.5">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-indigo-600">
+                  <Activity className="h-4 w-4 text-white" />
+                </div>
+                <div>
+                  <div className="text-sm font-bold text-white">StrafeLab</div>
+                  <div className="text-[10px] text-slate-400">CS2 Demo &amp; Squad Studio</div>
+                </div>
+              </div>
+              <button onClick={() => setMobileDrawerOpen(false)} className="rounded-lg p-1 text-slate-400 hover:text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <nav className="flex-1 space-y-1 overflow-y-auto p-2.5">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => {
+                      setTab(item.id);
+                      setMobileDrawerOpen(false);
+                    }}
+                    className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition ${
+                      active
+                        ? 'bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30'
+                        : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {sidebarActionBlock}
+          </div>
+        </div>
+      )}
+
+      {/* Desktop Sidebar (lg+) */}
+      <aside className="hidden w-56 shrink-0 flex-col border-r border-slate-800/80 bg-slate-900/70 lg:flex">
         <div className="flex items-center gap-2.5 border-b border-slate-800/80 px-4 py-4">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-sky-500 to-indigo-600 shadow-lg shadow-sky-500/20">
             <Activity className="h-5 w-5 text-white" />
           </div>
           <div>
             <div className="text-sm font-bold tracking-tight text-white">StrafeLab</div>
-            <div className="text-[11px] text-slate-400">CS2 Demo &amp; Replay Studio</div>
+            <div className="text-[11px] text-slate-400">CS2 Squad &amp; Replay Studio</div>
           </div>
         </div>
 
@@ -360,103 +534,85 @@ function AppShell() {
           })}
         </nav>
 
-        <div className="space-y-2 border-t border-slate-800/80 p-3">
-          <div
-            className="flex w-full items-center justify-between rounded-md bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300"
-            title="100% client-side: demos parse locally in your browser via WebAssembly and stay in IndexedDB"
-          >
-            <span className="flex items-center gap-1.5">
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-              Local Browser Mode
-            </span>
-            <span className="font-mono text-[10px]">WASM</span>
-          </div>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".dem"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files?.length) handleUploadDemos(e.target.files);
-              e.target.value = '';
-            }}
-          />
-          <button
-            disabled={busy}
-            onClick={() => fileInputRef.current?.click()}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-50"
-            title="Select one or multiple .dem files (or drag-and-drop onto the window)"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            Import .dem Files
-          </button>
-          <label
-            className="flex cursor-pointer items-center gap-2 px-1 text-[11px] text-slate-400 hover:text-slate-200"
-            title="Enable to decode Faceit/community voice comms to .wav (slower in browser)"
-          >
-            <input
-              type="checkbox"
-              checked={decodeVoiceAudio}
-              onChange={(e) => setDecodeVoiceAudio(e.target.checked)}
-              className="accent-sky-500"
-            />
-            Decode Voice Audio (slower)
-          </label>
-          <button
-            disabled={busy}
-            onClick={handleLoadSample}
-            className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-700/80 disabled:opacity-50"
-          >
-            <Database className="h-3.5 w-3.5" />
-            Load Sample Data
-          </button>
-          {statusMsg && (
-            <div className="rounded-md bg-slate-800/90 px-2.5 py-1.5 text-[11px] text-sky-300">
-              {statusMsg}
-            </div>
-          )}
-        </div>
+        {sidebarActionBlock}
       </aside>
 
       {/* Main Content */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {tab !== 'replay' && (
-          <header className="flex items-center justify-between border-b border-slate-800/80 bg-slate-900/40 px-6 py-3">
-            <h1 className="text-lg font-semibold capitalize text-white">
-              {tab === 'habits' ? 'Habit Lab' : tab}
-            </h1>
-            <div className="flex items-center gap-3">
-              <select
-                value={steamId}
-                onChange={(e) => setSteamId(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
-              >
-                <option value="">All Players</option>
-                {players.map((p) => (
-                  <option key={p.steamId} value={p.steamId}>
-                    {p.name} ({p.kills}K / {p.deaths}D)
-                  </option>
-                ))}
-              </select>
+          <header className="shrink-0 border-b border-slate-800/80 bg-slate-900/40 px-3.5 py-2.5 sm:px-6 sm:py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <h1 className="hidden text-lg font-semibold text-white lg:block">{currentTabTitle}</h1>
 
-              <select
-                value={timeframe}
-                onChange={(e) => setTimeframe(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
-              >
-                <option value="all">All Time</option>
-                <option value="last5">Last 5 Matches</option>
-                <option value="last10">Last 10 Matches</option>
-                <option value="last7days">Last 7 Days</option>
-                <option value="last30days">Last 30 Days</option>
-              </select>
+              {showFilterBar && (
+                <div className="flex w-full flex-wrap items-center justify-between gap-2 lg:w-auto lg:justify-end">
+                  {/* Quick 1-Tap Squad / Teammate Switcher Pills */}
+                  {quickSquad.length > 0 && (
+                    <div className="flex max-w-full items-center gap-1 overflow-x-auto py-0.5">
+                      <button
+                        onClick={() => setSteamId('')}
+                        className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                          steamId === ''
+                            ? 'bg-sky-500 text-slate-950'
+                            : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white'
+                        }`}
+                      >
+                        All Squad
+                      </button>
+                      {quickSquad.map((p) => {
+                        const active = steamId === p.steamId;
+                        const isMe = primarySteamId === p.steamId;
+                        return (
+                          <button
+                            key={p.steamId}
+                            onClick={() => setSteamId(p.steamId)}
+                            className={`flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                              active
+                                ? 'bg-sky-500 font-semibold text-slate-950'
+                                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white'
+                            }`}
+                          >
+                            {isMe && <Star className="h-2.5 w-2.5 fill-current" />}
+                            <span className="max-w-24 truncate">{p.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={steamId}
+                      onChange={(e) => setSteamId(e.target.value)}
+                      className="max-w-44 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 focus:border-sky-500 focus:outline-none sm:max-w-none"
+                    >
+                      <option value="">All Players ({players.length})</option>
+                      {players.map((p) => (
+                        <option key={p.steamId} value={p.steamId}>
+                          {p.name} ({p.kills}K / {p.deaths}D)
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      value={timeframe}
+                      onChange={(e) => setTimeframe(e.target.value)}
+                      className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+                    >
+                      <option value="all">All Time</option>
+                      <option value="last5">Last 5</option>
+                      <option value="last10">Last 10</option>
+                      <option value="last7days">7 Days</option>
+                      <option value="last30days">30 Days</option>
+                    </select>
+                  </div>
+                </div>
+              )}
             </div>
           </header>
         )}
 
-        <main className={`min-h-0 flex-1 ${tab === 'replay' ? 'overflow-hidden' : 'overflow-y-auto p-6'}`}>
+        <main className={`min-h-0 flex-1 ${tab === 'replay' ? 'overflow-hidden' : 'overflow-y-auto p-3.5 sm:p-6'}`}>
           {tab === 'overview' && (
             <OverviewPage
               steamId={steamId}
@@ -464,6 +620,7 @@ function AppShell() {
               refreshKey={refreshKey}
               onOpenReplay={openReplay}
               onOpenScoreboard={openScoreboard}
+              onSelectPlayer={(sid) => setSteamId(sid)}
               onDataChanged={triggerRefresh}
               onImportClick={() => fileInputRef.current?.click()}
               onLoadSample={handleLoadSample}
@@ -500,17 +657,38 @@ function AppShell() {
               onDataChanged={triggerRefresh}
               onImportDemos={(files) => handleUploadDemos(files)}
               onPrimarySteamIdChanged={(sid) => {
+                setPrimarySteamId(sid);
                 if (sid) setSteamId(sid);
                 triggerRefresh();
               }}
             />
           )}
         </main>
+
+        {/* Thumb-Friendly Mobile Bottom Tab Bar (< lg) */}
+        <nav className="flex shrink-0 items-center justify-around border-t border-slate-800/90 bg-slate-900/95 px-1 py-1.5 lg:hidden">
+          {navItems.slice(0, 6).map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id)}
+                className={`flex flex-col items-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-medium transition ${
+                  active ? 'text-sky-400' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                <span>{item.shortLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
       </div>
 
       {/* Live Multi-Demo Batch Import Progress Drawer */}
       {showQueue && uploadQueue.length > 0 && (
-        <div className="fixed bottom-4 right-4 z-40 w-80 rounded-xl border border-slate-700 bg-slate-900/95 p-3 shadow-2xl backdrop-blur">
+        <div className="fixed bottom-16 right-3 z-40 w-[calc(100vw-1.5rem)] max-w-80 rounded-xl border border-slate-700 bg-slate-900/95 p-3 shadow-2xl backdrop-blur lg:bottom-4 lg:right-4">
           <div className="mb-2 flex items-center justify-between text-xs font-semibold text-white">
             <span>Demo Import Queue ({uploadQueue.filter((x) => x.status === 'done').length}/{uploadQueue.length})</span>
             {!busy && (

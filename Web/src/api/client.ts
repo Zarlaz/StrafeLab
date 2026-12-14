@@ -39,6 +39,13 @@ export interface ParsedPlayerInfo {
   name: string;
   kills: number;
   deaths: number;
+  assists?: number;
+  flashAssists?: number;
+  totalDamage?: number;
+  kastRounds?: number;
+  roundsPlayed?: number;
+  clutchesWon?: number;
+  finalTeam?: number;
 }
 
 export interface TiltComparison {
@@ -62,6 +69,12 @@ export interface OverviewMetrics {
   avgOvershootDeg: number;
   openingDuelsTotal: number;
   openingDuelWinratePct: number;
+  adr?: number;
+  kastPct?: number;
+  kdRatio?: number;
+  headshotPct?: number;
+  clutchesWon?: number;
+  multiKills?: number;
   tilt: TiltComparison;
 }
 
@@ -113,6 +126,12 @@ export interface PlayerDetailedStats {
   totalRounds?: number;
   kills: number;
   deaths: number;
+  assists: number;
+  flashAssists: number;
+  adr: number;
+  kastPct: number;
+  clutchesWon: number;
+  multiKills: number;
   kdRatio: number;
   killsPerRound?: number;
   headshotPct: number;
@@ -125,12 +144,22 @@ export interface PlayerDetailedStats {
   avgOvershootDeg: number;
   avgMicroCorrectionDeg?: number;
   openingDuels: number;
+  openingWins: number;
+  openingLosses: number;
   openingDuelWinPct: number;
+  tradeKills: number;
+  untradedDeaths: number;
+  enemiesBlinded: number;
+  avgUnusedUtil: number;
   tiltCounterStrafeDelta: number;
   score: number;
   grade: string;
   mvpCount: number;
   isMvp: boolean;
+  finalTeam: number;
+  roleBadge: string;
+  strengths: string[];
+  leaks: string[];
   breakdown?: ScoreBreakdown;
 }
 

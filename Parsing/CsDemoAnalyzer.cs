@@ -138,13 +138,28 @@ public sealed class CsDemoAnalyzer
         var sprayCountByPlayer = new Dictionary<ulong, int>();
         int currentRoundStartTick = 0;
         int lastReplayCaptureTick = -100;
-        const int ReplayFrameIntervalTicks = 8; // 8 Hz at 64-tick
+        const int ReplayFrameIntervalTicks = 4; // 16 Hz at 64-tick for crisp CS2 turning & peeks
 
         var lastShotTickByPlayer = new Dictionary<ulong, int>();
         var lastFireTickForReplay = new Dictionary<ulong, int>();
         var playerNames = new Dictionary<ulong, string>();
         var playerKills = new Dictionary<ulong, int>();
         var playerDeaths = new Dictionary<ulong, int>();
+        var playerAssists = new Dictionary<ulong, int>();
+        var playerFlashAssists = new Dictionary<ulong, int>();
+        var playerDamage = new Dictionary<ulong, int>();
+        var playerKastRounds = new Dictionary<ulong, int>();
+        var playerRoundsPlayed = new Dictionary<ulong, int>();
+        var playerClutchesWon = new Dictionary<ulong, int>();
+
+        // Per-round KAST & 1vX clutch state
+        var roundParticipants = new HashSet<ulong>();
+        var roundKillOrAssist = new HashSet<ulong>();
+        var roundDeaths = new HashSet<ulong>();
+        var roundTradedVictims = new HashSet<ulong>();
+        ulong clutchCandidateCt = 0;
+        ulong clutchCandidateT = 0;
+        bool roundKastCommitted = false;
 
         string mapName = "unknown";
         int currentRound = 0;
@@ -199,7 +214,10 @@ public sealed class CsDemoAnalyzer
                 if (controller.SteamID == 0) continue;
                 playerNames[controller.SteamID] = controller.PlayerName ?? controller.SteamID.ToString();
                 if (controller.TeamNum is 2 or 3)
+                {
                     playerLastTeam[controller.SteamID] = controller.TeamNum;
+                    if (currentRound > 0) roundParticipants.Add(controller.SteamID);
+                }
 
                 var pawn = controller.PlayerPawn;
                 if (pawn is null || !pawn.IsAlive) continue;
@@ -475,6 +493,20 @@ public sealed class CsDemoAnalyzer
 
             if (currentRound > 0)
             {
+                if (!roundKastCommitted && roundParticipants.Count > 0)
+                {
+                    foreach (var sid in roundParticipants)
+                    {
+                        playerRoundsPlayed[sid] = playerRoundsPlayed.GetValueOrDefault(sid) + 1;
+                        bool survived = !roundDeaths.Contains(sid);
+                        bool ka = roundKillOrAssist.Contains(sid);
+                        bool traded = roundTradedVictims.Contains(sid);
+                        if (ka || survived || traded)
+                            playerKastRounds[sid] = playerKastRounds.GetValueOrDefault(sid) + 1;
+                    }
+                    roundKastCommitted = true;
+                }
+
                 // Finalize burst classification for any remaining shots
                 foreach (var kvp in burstShotCountByPlayer)
                 {
@@ -537,6 +569,13 @@ public sealed class CsDemoAnalyzer
                 tapCountByPlayer.Clear();
                 burstCountByPlayer.Clear();
                 sprayCountByPlayer.Clear();
+                roundParticipants.Clear();
+                roundKillOrAssist.Clear();
+                roundDeaths.Clear();
+                roundTradedVictims.Clear();
+                clutchCandidateCt = 0;
+                clutchCandidateT = 0;
+                roundKastCommitted = false;
             }
         }
 
@@ -644,6 +683,8 @@ public sealed class CsDemoAnalyzer
                 ctLossStreak = 0;
                 tLossStreak++;
                 winnerLabel = "CT";
+                if (clutchCandidateCt != 0)
+                    playerClutchesWon[clutchCandidateCt] = playerClutchesWon.GetValueOrDefault(clutchCandidateCt) + 1;
             }
             else if (e.Winner == 2)
             {
@@ -651,6 +692,8 @@ public sealed class CsDemoAnalyzer
                 tLossStreak = 0;
                 ctLossStreak++;
                 winnerLabel = "T";
+                if (clutchCandidateT != 0)
+                    playerClutchesWon[clutchCandidateT] = playerClutchesWon.GetValueOrDefault(clutchCandidateT) + 1;
             }
 
             timelineEvents.Add(new MatchTimelineEvent
@@ -1074,11 +1117,17 @@ public sealed class CsDemoAnalyzer
         demo.Source1GameEvents.PlayerHurt += e =>
         {
             var attacker = e.Attacker;
-            if (attacker is null || attacker.SteamID == 0) return;
+            if (attacker is null || attacker.SteamID == 0 || demo.GameRules?.WarmupPeriod == true) return;
 
             int tick = demo.CurrentDemoTick.Value;
             ulong sid = attacker.SteamID;
             bool hs = e.Hitgroup == 1; // HITGROUP_HEAD
+
+            if (e.Player is not null && e.Player.TeamNum != attacker.TeamNum && e.DmgHealth > 0)
+            {
+                int dmg = Math.Clamp(e.DmgHealth, 0, 100);
+                playerDamage[sid] = playerDamage.GetValueOrDefault(sid) + dmg;
+            }
 
             // Mark matching recent shot (within 2 ticks) as a hit
             for (int i = allShots.Count - 1; i >= Math.Max(0, allShots.Count - 16); i--)
@@ -1150,7 +1199,7 @@ public sealed class CsDemoAnalyzer
 
             var victim = e.Player;
             var attacker = e.Attacker;
-            if (victim is null || victim.SteamID == 0) return;
+            if (victim is null || victim.SteamID == 0 || demo.GameRules?.WarmupPeriod == true) return;
 
             bool isOpening = !openingDuelRecordedThisRound;
             openingDuelRecordedThisRound = true;
@@ -1158,9 +1207,43 @@ public sealed class CsDemoAnalyzer
             ulong victimSid = victim.SteamID;
             ulong attackerSid = attacker?.SteamID ?? 0;
 
+            roundParticipants.Add(victimSid);
+            roundDeaths.Add(victimSid);
             playerDeaths[victimSid] = playerDeaths.GetValueOrDefault(victimSid) + 1;
             if (attackerSid != 0 && attackerSid != victimSid)
+            {
                 playerKills[attackerSid] = playerKills.GetValueOrDefault(attackerSid) + 1;
+                roundParticipants.Add(attackerSid);
+                roundKillOrAssist.Add(attackerSid);
+            }
+
+            var assister = e.Assister;
+            if (assister is not null && assister.SteamID != 0 && assister.SteamID != victimSid && assister.SteamID != attackerSid && assister.TeamNum != victim.TeamNum)
+            {
+                ulong assistSid = assister.SteamID;
+                playerAssists[assistSid] = playerAssists.GetValueOrDefault(assistSid) + 1;
+                if (e.Assistedflash)
+                    playerFlashAssists[assistSid] = playerFlashAssists.GetValueOrDefault(assistSid) + 1;
+                roundParticipants.Add(assistSid);
+                roundKillOrAssist.Add(assistSid);
+            }
+
+            // Detect 1vX clutch situations after this death
+            int aliveCtCount = 0;
+            int aliveTCount = 0;
+            ulong lastCtSid = 0;
+            ulong lastTSid = 0;
+            foreach (var pl in demo.Players)
+            {
+                if (pl.SteamID == 0 || pl.SteamID == victimSid) continue;
+                if (pl.PlayerPawn is not { IsAlive: true }) continue;
+                if (pl.TeamNum == 3) { aliveCtCount++; lastCtSid = pl.SteamID; }
+                else if (pl.TeamNum == 2) { aliveTCount++; lastTSid = pl.SteamID; }
+            }
+            if (clutchCandidateCt == 0 && aliveCtCount == 1 && aliveTCount >= 1)
+                clutchCandidateCt = lastCtSid;
+            if (clutchCandidateT == 0 && aliveTCount == 1 && aliveCtCount >= 1)
+                clutchCandidateT = lastTSid;
 
             var vPos = victim.PlayerPawn?.Origin ?? default;
             var aPos = attacker?.PlayerPawn?.Origin ?? default;
@@ -1171,10 +1254,16 @@ public sealed class CsDemoAnalyzer
             // Track trade kills (within 3.5s = 224 ticks of a teammate dying to this victim)
             if (attacker is not null && attackerSid != 0 && attackerSid != victimSid)
             {
-                bool wasTrade = recentDeathsThisRound.Any(rd =>
-                    rd.VictimTeam == attacker.TeamNum &&
-                    rd.KillerSid == victimSid &&
-                    (tick - rd.Tick) <= 224);
+                bool wasTrade = false;
+                for (int rdi = 0; rdi < recentDeathsThisRound.Count; rdi++)
+                {
+                    var rd = recentDeathsThisRound[rdi];
+                    if (rd.VictimTeam == attacker.TeamNum && rd.KillerSid == victimSid && (tick - rd.Tick) <= 224)
+                    {
+                        wasTrade = true;
+                        roundTradedVictims.Add(rd.VictimSid);
+                    }
+                }
 
                 if (wasTrade)
                     tradeKillCount[attackerSid] = tradeKillCount.GetValueOrDefault(attackerSid) + 1;
@@ -1321,12 +1410,26 @@ public sealed class CsDemoAnalyzer
                 allDuels[i] = allDuels[i] with { MapName = mapName };
         }
 
+        int totalMatchRounds = Math.Max(1, Math.Max(currentRound, ctScore + tScore));
         var players = playerNames
-            .Select(kvp => new ParsedPlayerInfo(
-                kvp.Key,
-                kvp.Value,
-                playerKills.GetValueOrDefault(kvp.Key),
-                playerDeaths.GetValueOrDefault(kvp.Key)))
+            .Select(kvp =>
+            {
+                ulong sid = kvp.Key;
+                int rPlayed = playerRoundsPlayed.GetValueOrDefault(sid);
+                if (rPlayed <= 0) rPlayed = totalMatchRounds;
+                return new ParsedPlayerInfo(
+                    sid,
+                    kvp.Value,
+                    playerKills.GetValueOrDefault(sid),
+                    playerDeaths.GetValueOrDefault(sid),
+                    playerAssists.GetValueOrDefault(sid),
+                    playerFlashAssists.GetValueOrDefault(sid),
+                    playerDamage.GetValueOrDefault(sid),
+                    playerKastRounds.GetValueOrDefault(sid),
+                    rPlayed,
+                    playerClutchesWon.GetValueOrDefault(sid),
+                    playerLastTeam.GetValueOrDefault(sid));
+            })
             .OrderByDescending(p => p.Kills)
             .ToList();
 

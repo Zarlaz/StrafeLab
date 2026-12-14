@@ -282,11 +282,11 @@ export default function RadarPage({ steamId, refreshKey, onOpenReplay }: Props) 
           width={1024}
           height={1024}
           onClick={handleCanvasClick}
-          className="max-h-[74vh] w-auto cursor-crosshair rounded-lg"
+          className="aspect-square max-h-[72vh] w-auto max-w-full cursor-crosshair rounded-lg"
         />
 
         {selectedDuel && (
-          <div className="absolute bottom-5 right-5 w-64 rounded-xl border border-sky-500/40 bg-slate-900/95 p-3.5 text-xs shadow-2xl backdrop-blur">
+          <div className="absolute bottom-3 left-3 right-3 rounded-xl border border-sky-500/40 bg-slate-900/95 p-3.5 text-xs shadow-2xl backdrop-blur sm:bottom-5 sm:left-auto sm:right-5 sm:w-64">
             <div className="flex items-center justify-between">
               <span className={`rounded px-1.5 py-0.5 font-bold ${selectedDuel.won ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}`}>
                 {selectedDuel.won ? 'WON DUEL' : 'LOST DUEL'}

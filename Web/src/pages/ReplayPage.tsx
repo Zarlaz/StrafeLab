@@ -23,8 +23,10 @@ import {
   Zap,
   Circle as CircleIcon,
   Minus,
+  MousePointer,
   MoveUpRight,
-  FolderOpen
+  FolderOpen,
+  Users
 } from 'lucide-react';
 import {
   api,
@@ -44,12 +46,14 @@ import {
   worldToRadar
 } from '../api/client';
 import { useReplayAudio, VoiceSideFilter } from '../components/replay/useReplayAudio';
+import ReplayRosterStrip from '../components/replay/ReplayRosterStrip';
 
-type DrawTool = 'brush' | 'arrow' | 'line' | 'circle' | 'eraser';
-type RightTab = 'events' | 'chat' | 'voice' | 'bookmarks';
+type DrawTool = 'select' | 'brush' | 'arrow' | 'line' | 'circle' | 'eraser';
+type StrokeTool = Exclude<DrawTool, 'select'>;
+type RightTab = 'squads' | 'events' | 'chat' | 'voice' | 'bookmarks';
 
 interface Stroke {
-  tool: DrawTool;
+  tool: StrokeTool;
   color: string;
   width: number;
   dashed: boolean;
@@ -103,7 +107,7 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
   const [layers, setLayers] = useState({
     utility: true,
     cones: true,
-    trails: true,
+    trails: false,
     names: true,
     autoAdvance: true,
     skipFreeze: true,
@@ -123,8 +127,8 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
   );
   const pendingSeekTickRef = useRef<number | null>(initialTarget?.tick ?? null);
 
-  // Telestrator state
-  const [drawTool, setDrawTool] = useState<DrawTool>('brush');
+  // Telestrator state ('select' by default so mouse/touch pans & selects players cleanly)
+  const [drawTool, setDrawTool] = useState<DrawTool>('select');
   const [brushColor, setBrushColor] = useState(COLORS[0]);
   const [brushWidth, setBrushWidth] = useState(4.5);
   const [brushDashed, setBrushDashed] = useState(false);
@@ -139,8 +143,7 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
   const radarBoundsRef = useRef({ left: 0, top: 0, width: 1024, height: 1024, midX: 512, midY: 512 });
   const [zoom, setZoom] = useState(1);
   const viewRef = useRef({ zoom: 1, panX: 0, panY: 0, scale: 1, offX: 0, offY: 0, w: 1200, h: 800 });
-  const panStateRef = useRef({ active: false, lastX: 0, lastY: 0, lastRightClickMs: 0 });
-  const hudCardHitboxesRef = useRef<{ x: number; y: number; w: number; h: number; steamId: string; name: string }[]>([]);
+  const panStateRef = useRef({ active: false, moved: false, startX: 0, startY: 0, lastX: 0, lastY: 0, lastRightClickMs: 0 });
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -370,7 +373,8 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
         setSpeedIdx((i) => Math.max(0, i - 1));
       } else if (e.key === '=' || e.key === '+') {
         setSpeedIdx((i) => Math.min(SPEEDS.length - 1, i + 1));
-      } else if (e.key === '1') setDrawTool('brush');
+      } else if (key === 'v') setDrawTool('select');
+      else if (e.key === '1') setDrawTool('brush');
       else if (e.key === '2') setDrawTool('arrow');
       else if (e.key === '3') setDrawTool('line');
       else if (e.key === '4') setDrawTool('circle');
@@ -444,7 +448,8 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
     v.offX = offX;
     v.offY = offY;
 
-    const ms = Math.max(0.65, Math.min(1.2, 4.4 / Math.max(mapMeta.scale, 1)));
+    const zoomComp = 1 / Math.pow(Math.max(1, v.zoom), 0.45);
+    const ms = Math.max(0.65, Math.min(1.18, 4.4 / Math.max(mapMeta.scale, 1))) * zoomComp;
 
     ctx.save();
     ctx.translate(offX, offY);
@@ -455,21 +460,22 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
       ctx.drawImage(radarImgRef.current, 0, 0, 1024, 1024);
     }
 
-    // 2. Movement Trails
+    // 2. Movement Trails (with teleport jump guard)
     if (layers.trails && roundData) {
-      const trailFrames = roundData.frames.filter((f) => f.tick >= tick - 140 && f.tick <= tick);
+      const trailFrames = roundData.frames.filter((f) => f.tick >= tick - 120 && f.tick <= tick);
       for (let i = 1; i < trailFrames.length; i++) {
         const prev = trailFrames[i - 1];
         const curr = trailFrames[i];
-        const alpha = (i / trailFrames.length) * 0.4;
+        const alpha = (i / trailFrames.length) * 0.35;
         const pMap = new Map(prev.players.map((p) => [p.steamId, p]));
         for (const p of curr.players) {
           const pp = pMap.get(p.steamId);
           if (!p.isAlive || !pp || !pp.isAlive) continue;
+          if (Math.hypot(p.posX - pp.posX, p.posY - pp.posY) > 450) continue;
           const [x1, y1] = worldToRadar(mapMeta, pp.posX, pp.posY, 1024);
           const [x2, y2] = worldToRadar(mapMeta, p.posX, p.posY, 1024);
           ctx.strokeStyle = p.side === 3 ? `rgba(56,189,248,${alpha})` : `rgba(245,158,11,${alpha})`;
-          ctx.lineWidth = 3 * ms;
+          ctx.lineWidth = 2.6 * ms;
           ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(x1, y1);
@@ -596,18 +602,22 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
       ctx.stroke();
     }
 
-    // 5. Players + Cones + Blind Effect + Speaking Rings + HP Bars
+    // 5. Players + Crisp Aim Pointers + Cones + Blind Effect + Speaking Rings + Numbered Tokens
     let ctAlive = 0;
     let tAlive = 0;
+    const ctIds = interpolatedPlayers.filter((x) => x.side === 3).map((x) => x.steamId);
+    const tIds = interpolatedPlayers.filter((x) => x.side === 2).map((x) => x.steamId);
+
     for (const p of interpolatedPlayers) {
       const [px, py] = worldToRadar(mapMeta, p.posX, p.posY, 1024);
       const teamCol = p.side === 3 ? '#38bdf8' : '#f59e0b';
-      const dotR = 10.5 * ms;
+      const dotR = 11 * ms;
+      const slotIdx = p.side === 3 ? ctIds.indexOf(p.steamId) + 1 : (tIds.indexOf(p.steamId) + 6) % 10;
 
       if (!p.isAlive) {
-        const xr = 6 * ms;
-        ctx.strokeStyle = p.side === 3 ? 'rgba(56,189,248,0.45)' : 'rgba(245,158,11,0.45)';
-        ctx.lineWidth = 2.6 * ms;
+        const xr = 5.5 * ms;
+        ctx.strokeStyle = p.side === 3 ? 'rgba(56,189,248,0.42)' : 'rgba(245,158,11,0.42)';
+        ctx.lineWidth = 2.4 * ms;
         ctx.beginPath();
         ctx.moveTo(px - xr, py - xr);
         ctx.lineTo(px + xr, py + xr);
@@ -633,72 +643,112 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
       if (isSpeaking) {
         const wave = 0.5 + 0.5 * Math.sin(tick * 0.35);
         ctx.strokeStyle = `rgba(34,197,94,${0.85 - wave * 0.45})`;
-        ctx.lineWidth = 2.6 * ms;
+        ctx.lineWidth = 2.5 * ms;
         ctx.beginPath();
-        ctx.arc(px, py, (15 + wave * 8) * ms, 0, Math.PI * 2);
+        ctx.arc(px, py, (15 + wave * 7) * ms, 0, Math.PI * 2);
         ctx.stroke();
       }
 
-      // Vision cone
+      // Soft vision cone
       if (layers.cones) {
-        const len = 36 * ms;
-        ctx.fillStyle = activeBlind ? 'rgba(255,255,255,0.45)' : p.side === 3 ? 'rgba(56,189,248,0.28)' : 'rgba(245,158,11,0.28)';
+        const len = 32 * ms;
+        const coneGrad = ctx.createRadialGradient(px, py, dotR * 0.6, px, py, len);
+        if (activeBlind) {
+          coneGrad.addColorStop(0, 'rgba(255,255,255,0.45)');
+          coneGrad.addColorStop(1, 'rgba(255,255,255,0)');
+        } else if (p.side === 3) {
+          coneGrad.addColorStop(0, 'rgba(56,189,248,0.34)');
+          coneGrad.addColorStop(1, 'rgba(56,189,248,0)');
+        } else {
+          coneGrad.addColorStop(0, 'rgba(245,158,11,0.34)');
+          coneGrad.addColorStop(1, 'rgba(245,158,11,0)');
+        }
+        ctx.fillStyle = coneGrad;
         ctx.beginPath();
         ctx.moveTo(px, py);
-        ctx.lineTo(px + Math.cos(rad - 0.42) * len, py + Math.sin(rad - 0.42) * len);
-        ctx.lineTo(px + Math.cos(rad + 0.42) * len, py + Math.sin(rad + 0.42) * len);
+        ctx.lineTo(px + Math.cos(rad - 0.38) * len, py + Math.sin(rad - 0.38) * len);
+        ctx.lineTo(px + Math.cos(rad + 0.38) * len, py + Math.sin(rad + 0.38) * len);
         ctx.closePath();
         ctx.fill();
       }
 
-      // Muzzle flash
+      // Crisp short shot tracer (only on brief shot onset)
       if (p.isFiring) {
-        ctx.strokeStyle = 'rgba(254,240,138,0.75)';
-        ctx.lineWidth = 2.2 * ms;
+        ctx.strokeStyle = 'rgba(254,240,138,0.88)';
+        ctx.lineWidth = 2 * ms;
         ctx.beginPath();
-        ctx.moveTo(px + Math.cos(rad) * 12 * ms, py + Math.sin(rad) * 12 * ms);
-        ctx.lineTo(px + Math.cos(rad) * 58 * ms, py + Math.sin(rad) * 58 * ms);
+        ctx.moveTo(px + Math.cos(rad) * (dotR + 3 * ms), py + Math.sin(rad) * (dotR + 3 * ms));
+        ctx.lineTo(px + Math.cos(rad) * 38 * ms, py + Math.sin(rad) * 38 * ms);
         ctx.stroke();
       }
 
       // Blinded glow aura
       if (activeBlind) {
         const remRatio = Math.max(0, Math.min(1, (activeBlind.endTick - tick) / Math.max(1, activeBlind.endTick - activeBlind.startTick)));
-        const grad = ctx.createRadialGradient(px, py, 0, px, py, 25 * ms);
+        const grad = ctx.createRadialGradient(px, py, 0, px, py, 24 * ms);
         grad.addColorStop(0, `rgba(255,255,255,${0.85 * remRatio + 0.15})`);
         grad.addColorStop(1, 'rgba(255,255,255,0)');
         ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.arc(px, py, 25 * ms, 0, Math.PI * 2);
+        ctx.arc(px, py, 24 * ms, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Player dot
+      // Crisp CS2 directional aim pointer (white triangle nose on outer rim of dot)
+      const tipDist = dotR + 6.5 * ms;
+      const baseDist = dotR - 0.5 * ms;
+      ctx.fillStyle = followedSteamId === p.steamId ? '#facc15' : '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(px + Math.cos(rad) * tipDist, py + Math.sin(rad) * tipDist);
+      ctx.lineTo(px + Math.cos(rad - 0.44) * baseDist, py + Math.sin(rad - 0.44) * baseDist);
+      ctx.lineTo(px + Math.cos(rad + 0.44) * baseDist, py + Math.sin(rad + 0.44) * baseDist);
+      ctx.closePath();
+      ctx.fill();
+
+      // Player token circle + slot number
       ctx.fillStyle = activeBlind ? '#ffffff' : teamCol;
       ctx.beginPath();
       ctx.arc(px, py, dotR, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = followedSteamId === p.steamId ? '#facc15' : '#ffffff';
-      ctx.lineWidth = (followedSteamId === p.steamId ? 3.5 : 2) * ms;
+      ctx.strokeStyle = followedSteamId === p.steamId ? '#facc15' : '#0f172a';
+      ctx.lineWidth = (followedSteamId === p.steamId ? 3.2 : 2) * ms;
       ctx.stroke();
 
-      // Name + HP bar
+      // C4 Carrier Ring
+      if (p.utilityMask & 64) {
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 2 * ms;
+        ctx.beginPath();
+        ctx.arc(px, py, dotR + 2.5 * ms, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = '#090e1a';
+      ctx.font = `900 ${10.5 * ms}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(slotIdx), px, py + 0.5 * ms);
+      ctx.textBaseline = 'alphabetic';
+
+      // Compact Name + HP bar
       if (layers.names) {
         const hpRatio = Math.max(0, Math.min(1, p.health / 100));
-        const hw = 14 * ms;
-        ctx.fillStyle = 'rgba(15,23,42,0.85)';
-        ctx.fillRect(px - hw, py + 12 * ms, hw * 2, 4 * ms);
+        const hw = 13 * ms;
+        ctx.fillStyle = 'rgba(15,23,42,0.88)';
+        ctx.fillRect(px - hw, py + 13 * ms, hw * 2, 3.5 * ms);
         ctx.fillStyle = hpRatio > 0.55 ? '#22c55e' : hpRatio > 0.25 ? '#facc15' : '#ef4444';
-        ctx.fillRect(px - hw, py + 12 * ms, hw * 2 * hpRatio, 4 * ms);
+        ctx.fillRect(px - hw, py + 13 * ms, hw * 2 * hpRatio, 3.5 * ms);
 
-        const label = isSpeaking ? `🔊 ${p.name}` : p.name;
-        ctx.font = `bold ${12.5 * ms}px sans-serif`;
+        const shortName = p.name.length > 11 ? p.name.slice(0, 11) : p.name;
+        const label = isSpeaking ? `🔊 ${shortName}` : shortName;
+        ctx.font = `bold ${11.5 * ms}px sans-serif`;
         const tw = ctx.measureText(label).width;
-        ctx.fillStyle = 'rgba(15,23,42,0.8)';
-        ctx.fillRect(px - tw / 2 - 4 * ms, py + 18 * ms, tw + 8 * ms, 15 * ms);
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = 'rgba(15,23,42,0.82)';
+        roundRect(ctx, px - tw / 2 - 4 * ms, py + 18 * ms, tw + 8 * ms, 14 * ms, 3 * ms);
+        ctx.fill();
+        ctx.fillStyle = '#f8fafc';
         ctx.textAlign = 'center';
-        ctx.fillText(label, px, py + 29.5 * ms);
+        ctx.fillText(label, px, py + 28.5 * ms);
       }
     }
 
@@ -837,79 +887,6 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
         ctx.fillText(line, w / 2, cy + 14);
         cy += 23;
       }
-
-      // Bottom Clickable 5v5 Team Roster Cards
-      const hitboxes: { x: number; y: number; w: number; h: number; steamId: string; name: string }[] = [];
-      const drawRoster = (team: ReplayPlayerState[], isLeft: boolean, accent: string) => {
-        const cw = 216;
-        const ch = 34;
-        const startY = h - 12 - team.length * (ch + 4);
-        const rx = isLeft ? 10 : w - cw - 10;
-
-        team.forEach((p, idx) => {
-          const ry = startY + idx * (ch + 4);
-          hitboxes.push({ x: rx, y: ry, w: cw, h: ch, steamId: p.steamId, name: p.name });
-          const isTalking = voices.some((vs) => vs.speakerSteamId === p.steamId && tick >= vs.startTick && tick <= vs.endTick);
-          const isBlind = p.isAlive && blinds.some((b) => b.victimSteamId === p.steamId && tick >= b.startTick && tick <= b.endTick);
-          const isFol = followedSteamId === p.steamId;
-
-          ctx.fillStyle = isBlind ? 'rgba(248,250,252,0.92)' : p.isAlive ? 'rgba(15,23,42,0.86)' : 'rgba(15,23,42,0.48)';
-          ctx.strokeStyle = isTalking ? '#22c55e' : isFol ? '#facc15' : 'rgba(51,65,85,0.75)';
-          ctx.lineWidth = isTalking || isFol ? 1.8 : 1;
-          roundRect(ctx, rx, ry, cw, ch, 5);
-          ctx.fill();
-          ctx.stroke();
-
-          if (p.isAlive && !isBlind) {
-            ctx.fillStyle = accent;
-            ctx.fillRect(rx + 1, ry + ch - 3, (cw - 2) * (p.health / 100), 2);
-          }
-
-          ctx.font = 'bold 11px sans-serif';
-          ctx.fillStyle = isBlind ? '#0f172a' : p.isAlive ? '#ffffff' : '#94a3b8';
-          ctx.textAlign = 'left';
-          const nm = p.name.length > 13 ? p.name.slice(0, 13) : p.name;
-          ctx.fillText(isTalking ? `🔊 ${nm}` : nm, rx + 7, ry + 13);
-          ctx.textAlign = 'right';
-          ctx.fillText(!p.isAlive ? 'DEAD' : isBlind ? '☀ BLIND' : `${p.health} HP`, rx + cw - 7, ry + 13);
-
-          if (p.isAlive) {
-            ctx.font = 'bold 10px monospace';
-            ctx.fillStyle = isBlind ? '#334155' : '#cbd5e1';
-            ctx.textAlign = 'left';
-            ctx.fillText(shortWeaponTag(p.activeWeapon), rx + 7, ry + 26);
-
-            // UtilityFlags: Smoke=1, Flash=2, Flash2=4, Molotov=8, HeGrenade=16, DefuseKit=32, HasC4=64
-            const badges: { tag: string; bg: string; fg: string }[] = [];
-            if (p.utilityMask & 64) badges.push({ tag: 'C4', bg: '#dc2626', fg: '#ffffff' });
-            if (p.utilityMask & 32) badges.push({ tag: 'K', bg: '#0ea5e9', fg: '#ffffff' });
-            if (p.utilityMask & 1) badges.push({ tag: 'S', bg: '#94a3b8', fg: '#0f172a' });
-            if (p.utilityMask & 2) badges.push({ tag: 'F', bg: '#e0f2fe', fg: '#0f172a' });
-            if (p.utilityMask & 4) badges.push({ tag: 'F', bg: '#e0f2fe', fg: '#0f172a' });
-            if (p.utilityMask & 8) badges.push({ tag: 'M', bg: '#f97316', fg: '#ffffff' });
-            if (p.utilityMask & 16) badges.push({ tag: 'H', bg: '#ef4444', fg: '#ffffff' });
-
-            ctx.font = 'bold 9px sans-serif';
-            ctx.textAlign = 'center';
-            let bx = rx + cw - 6;
-            for (let bIdx = badges.length - 1; bIdx >= 0; bIdx--) {
-              const b = badges[bIdx];
-              const bw = Math.max(13, ctx.measureText(b.tag).width + 6);
-              bx -= bw;
-              ctx.fillStyle = b.bg;
-              roundRect(ctx, bx, ry + 17, bw, 12, 3);
-              ctx.fill();
-              ctx.fillStyle = b.fg;
-              ctx.fillText(b.tag, bx + bw / 2, ry + 26);
-              bx -= 3;
-            }
-          }
-        });
-      };
-
-      drawRoster(interpolatedPlayers.filter((p) => p.side === 3).slice(0, 5), true, '#38bdf8');
-      drawRoster(interpolatedPlayers.filter((p) => p.side === 2).slice(0, 5), false, '#f59e0b');
-      hudCardHitboxesRef.current = hitboxes;
     }
   }, [mapMeta, interpolatedPlayers, layers, roundData, tick, utilities, events, selectedEvent, blinds, voices, voiceSideFilter, mutedSpeakers, strokes, followedSteamId, chats]);
 
@@ -926,11 +903,21 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
     return [(x - v.offX) / Math.max(v.scale, 0.001), (y - v.offY) / Math.max(v.scale, 0.001)];
   };
 
-  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = canvasRef.current!.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
+  const toggleFollowPlayer = useCallback((steamId: string, name: string) => {
+    if (followedSteamId === steamId) {
+      setFollowedSteamId(null);
+      setFollowedName('');
+    } else {
+      setFollowedSteamId(steamId);
+      setFollowedName(name);
+      if (viewRef.current.zoom < 1.35) {
+        viewRef.current.zoom = 1.65;
+        setZoom(1.65);
+      }
+    }
+  }, [followedSteamId]);
 
+  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     // Right or Middle click: ALWAYS Pan (Double-Right-Click resets zoom/pan)
     if (e.button === 2 || e.button === 1) {
       e.preventDefault();
@@ -944,6 +931,9 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
         panStateRef.current.lastRightClickMs = now;
       }
       panStateRef.current.active = true;
+      panStateRef.current.moved = false;
+      panStateRef.current.startX = e.clientX;
+      panStateRef.current.startY = e.clientY;
       panStateRef.current.lastX = e.clientX;
       panStateRef.current.lastY = e.clientY;
       setFollowedSteamId(null);
@@ -953,49 +943,21 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
     }
 
     if (e.button !== 0) return;
-
-    // Check if user clicked a 5v5 HUD roster card -> toggle Follow!
-    for (const hb of hudCardHitboxesRef.current) {
-      if (sx >= hb.x && sx <= hb.x + hb.w && sy >= hb.y && sy <= hb.y + hb.h) {
-        if (followedSteamId === hb.steamId) {
-          setFollowedSteamId(null);
-          setFollowedName('');
-        } else {
-          setFollowedSteamId(hb.steamId);
-          setFollowedName(hb.name);
-          if (viewRef.current.zoom < 1.5) {
-            viewRef.current.zoom = 1.8;
-            setZoom(1.8);
-          }
-        }
-        return;
-      }
-    }
-
     const rPt = screenToRadar(e.clientX, e.clientY);
 
-    // Ctrl + Left-Click on player dot -> Follow
-    if (e.ctrlKey && mapMeta) {
-      let best: ReplayPlayerState | null = null;
-      let bestD2 = 28 * 28;
-      for (const p of interpolatedPlayers) {
-        if (!p.isAlive) continue;
-        const [px, py] = worldToRadar(mapMeta, p.posX, p.posY, 1024);
-        const d2 = (px - rPt[0]) ** 2 + (py - rPt[1]) ** 2;
-        if (d2 < bestD2) { bestD2 = d2; best = p; }
-      }
-      if (best) {
-        setFollowedSteamId(best.steamId);
-        setFollowedName(best.name);
-        if (viewRef.current.zoom < 1.5) {
-          viewRef.current.zoom = 1.8;
-          setZoom(1.8);
-        }
-      }
+    // Select / Pan tool (or Ctrl+Click): click player dot to follow, or drag to pan!
+    if (drawTool === 'select' || e.ctrlKey) {
+      panStateRef.current.active = true;
+      panStateRef.current.moved = false;
+      panStateRef.current.startX = e.clientX;
+      panStateRef.current.startY = e.clientY;
+      panStateRef.current.lastX = e.clientX;
+      panStateRef.current.lastY = e.clientY;
+      canvasRef.current!.setPointerCapture(e.pointerId);
       return;
     }
 
-    // Left-Click ALWAYS Draws/Erases!
+    // Telestrator drawing / erasing
     if (drawTool === 'eraser') {
       setStrokes((prev) => {
         const idx = [...prev].reverse().findIndex((st) =>
@@ -1022,11 +984,20 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
 
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (panStateRef.current.active) {
-      viewRef.current.panX += e.clientX - panStateRef.current.lastX;
-      viewRef.current.panY += e.clientY - panStateRef.current.lastY;
+      const dx = e.clientX - panStateRef.current.lastX;
+      const dy = e.clientY - panStateRef.current.lastY;
+      if (Math.hypot(e.clientX - panStateRef.current.startX, e.clientY - panStateRef.current.startY) > 5) {
+        panStateRef.current.moved = true;
+        setFollowedSteamId(null);
+        setFollowedName('');
+      }
+      if (panStateRef.current.moved) {
+        viewRef.current.panX += dx;
+        viewRef.current.panY += dy;
+        drawCanvas();
+      }
       panStateRef.current.lastX = e.clientX;
       panStateRef.current.lastY = e.clientY;
-      drawCanvas();
       return;
     }
 
@@ -1045,8 +1016,21 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
 
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (panStateRef.current.active) {
+      const wasTap = !panStateRef.current.moved && e.button === 0;
       panStateRef.current.active = false;
       canvasRef.current?.releasePointerCapture(e.pointerId);
+      if (wasTap && mapMeta) {
+        const rPt = screenToRadar(e.clientX, e.clientY);
+        let best: ReplayPlayerState | null = null;
+        let bestD2 = 28 * 28;
+        for (const p of interpolatedPlayers) {
+          if (!p.isAlive) continue;
+          const [px, py] = worldToRadar(mapMeta, p.posX, p.posY, 1024);
+          const d2 = (px - rPt[0]) ** 2 + (py - rPt[1]) ** 2;
+          if (d2 < bestD2) { bestD2 = d2; best = p; }
+        }
+        if (best) toggleFollowPlayer(best.steamId, best.name);
+      }
     }
     if (activeStrokeRef.current) {
       const finished = activeStrokeRef.current;
@@ -1152,13 +1136,13 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
   }
 
   return (
-    <div className="flex h-full flex-col gap-2 bg-slate-950 p-3">
+    <div className="flex h-full flex-col gap-2 overflow-y-auto bg-slate-950 p-2 sm:p-3 xl:overflow-hidden">
       {/* ==================== TOP BAR: MATCH + CLICKABLE CT/T ROUND STRIP ==================== */}
-      <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-2.5 py-2 sm:flex-nowrap sm:gap-3">
         <select
           value={matchId}
           onChange={(e) => setMatchId(Number(e.target.value))}
-          className="w-60 shrink-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
+          className="w-full shrink-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 sm:w-56"
         >
           {matches.map((m) => (
             <option key={m.id} value={m.id}>{m.dropdownLabel}</option>
@@ -1218,12 +1202,26 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
         </div>
       </div>
 
-      {/* ==================== MAIN STAGE: 2D CANVAS + RIGHT INSPECTOR ==================== */}
-      <div className="flex min-h-0 flex-1 gap-3">
+      {/* ==================== MAIN STAGE: 5v5 ROSTERS + 2D CANVAS + INSPECTOR ==================== */}
+      <div className="flex min-h-0 flex-1 flex-col gap-2.5 xl:flex-row">
+        {/* Left 5v5 Live Squads Column (Desktop xl+) */}
+        {!theater && (
+          <div className="hidden w-52 shrink-0 overflow-y-auto rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 xl:block">
+            <ReplayRosterStrip
+              players={interpolatedPlayers}
+              tick={tick}
+              voices={voices}
+              blinds={blinds}
+              followedSteamId={followedSteamId}
+              onToggleFollow={toggleFollowPlayer}
+            />
+          </div>
+        )}
+
         {/* 2D Canvas Stage */}
         <div
           ref={containerRef}
-          className="relative min-w-0 flex-1 overflow-hidden rounded-xl border border-slate-800 bg-[#090e1a]"
+          className="relative min-h-[44vh] min-w-0 flex-1 overflow-hidden rounded-xl border border-slate-800 bg-[#090e1a] sm:min-h-[54vh] xl:min-h-0"
         >
           <canvas
             ref={canvasRef}
@@ -1232,60 +1230,67 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onWheel={onWheel}
-            className="h-full w-full cursor-crosshair select-none"
+            className={`h-full w-full touch-none select-none ${drawTool === 'select' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'}`}
           />
 
-          {/* Floating Glassmorphic Telestrator Dock (Top-Left) */}
-          <div className="absolute left-3 top-3 flex flex-col gap-1.5 rounded-xl border border-slate-700/70 bg-slate-900/85 p-2 backdrop-blur-md">
-            <div className="flex items-center gap-1">
+          {/* Floating Glassmorphic Telestrator Dock (Top-Left, compact until drawing tool selected) */}
+          <div className="absolute left-2.5 top-2.5 flex flex-col gap-1.5 rounded-xl border border-slate-700/70 bg-slate-900/85 p-1.5 backdrop-blur-md">
+            <div className="flex flex-wrap items-center gap-1">
+              <ToolBtn active={drawTool === 'select'} onClick={() => setDrawTool('select')} title="Pan / Select Player (V)"><MousePointer className="h-3.5 w-3.5" /></ToolBtn>
               <ToolBtn active={drawTool === 'brush'} onClick={() => setDrawTool('brush')} title="Brush (1)"><PenTool className="h-3.5 w-3.5" /></ToolBtn>
               <ToolBtn active={drawTool === 'arrow'} onClick={() => setDrawTool('arrow')} title="Arrow + Ruler (2)"><MoveUpRight className="h-3.5 w-3.5" /></ToolBtn>
               <ToolBtn active={drawTool === 'line'} onClick={() => setDrawTool('line')} title="Line + Ruler (3)"><Minus className="h-3.5 w-3.5" /></ToolBtn>
               <ToolBtn active={drawTool === 'circle'} onClick={() => setDrawTool('circle')} title="Circle / Zone (4)"><CircleIcon className="h-3.5 w-3.5" /></ToolBtn>
               <ToolBtn active={drawTool === 'eraser'} onClick={() => setDrawTool('eraser')} title="Eraser (5)"><Eraser className="h-3.5 w-3.5" /></ToolBtn>
 
-              <div className="mx-1 h-4 w-px bg-slate-700" />
-
-              <ToolBtn onClick={undoStroke} title="Undo (Z)"><Undo2 className="h-3.5 w-3.5" /></ToolBtn>
-              <ToolBtn onClick={redoStroke} title="Redo (Y)"><Redo2 className="h-3.5 w-3.5" /></ToolBtn>
-              <button
-                onClick={clearStrokes}
-                title="Clear all drawings (X / Delete)"
-                className="flex items-center gap-1 rounded-md border border-red-500/50 bg-red-500/20 px-2 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-500/35"
-              >
-                <Trash2 className="h-3 w-3" /> Clear
-              </button>
+              {strokes.length > 0 && (
+                <>
+                  <div className="mx-0.5 h-4 w-px bg-slate-700" />
+                  <ToolBtn onClick={undoStroke} title="Undo (Z)"><Undo2 className="h-3.5 w-3.5" /></ToolBtn>
+                  <ToolBtn onClick={redoStroke} title="Redo (Y)"><Redo2 className="h-3.5 w-3.5" /></ToolBtn>
+                  <button
+                    onClick={clearStrokes}
+                    title="Clear all drawings (X / Delete)"
+                    className="flex items-center gap-1 rounded-md border border-red-500/50 bg-red-500/20 px-1.5 py-1 text-[10.5px] font-semibold text-red-200 hover:bg-red-500/35"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </>
+              )}
+              <div className="mx-0.5 h-4 w-px bg-slate-700" />
               <ToolBtn onClick={saveSnapshot} title="Download Snapshot PNG"><Camera className="h-3.5 w-3.5" /></ToolBtn>
               <ToolBtn active={showStratsMenu} onClick={() => setShowStratsMenu((s) => !s)} title="Saved Strats for this Map"><FolderOpen className="h-3.5 w-3.5" /></ToolBtn>
               <ToolBtn onClick={() => addQuickBookmark()} title="Bookmark this Tick (B)"><Bookmark className="h-3.5 w-3.5" /></ToolBtn>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              {COLORS.map((c) => (
+            {drawTool !== 'select' && drawTool !== 'eraser' && (
+              <div className="flex items-center gap-1.5 pt-0.5">
+                {COLORS.map((c) => (
+                  <button
+                    key={c}
+                    onClick={() => setBrushColor(c)}
+                    style={{ backgroundColor: c }}
+                    className={`h-4 w-4 rounded-full border-2 transition ${brushColor === c ? 'scale-110 border-white' : 'border-transparent'}`}
+                  />
+                ))}
+                <div className="mx-1 h-3.5 w-px bg-slate-700" />
+                {[2.5, 4.5, 7.5].map((w, idx) => (
+                  <button
+                    key={w}
+                    onClick={() => setBrushWidth(w)}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${brushWidth === w ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
+                  >
+                    {['S', 'M', 'L'][idx]}
+                  </button>
+                ))}
                 <button
-                  key={c}
-                  onClick={() => setBrushColor(c)}
-                  style={{ backgroundColor: c }}
-                  className={`h-4 w-4 rounded-full border-2 transition ${brushColor === c ? 'scale-110 border-white' : 'border-transparent'}`}
-                />
-              ))}
-              <div className="mx-1 h-3.5 w-px bg-slate-700" />
-              {[2.5, 4.5, 7.5].map((w, idx) => (
-                <button
-                  key={w}
-                  onClick={() => setBrushWidth(w)}
-                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${brushWidth === w ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
+                  onClick={() => setBrushDashed((d) => !d)}
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${brushDashed ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
                 >
-                  {['S', 'M', 'L'][idx]}
+                  ---
                 </button>
-              ))}
-              <button
-                onClick={() => setBrushDashed((d) => !d)}
-                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${brushDashed ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
-              >
-                ---
-              </button>
-            </div>
+              </div>
+            )}
           </div>
 
           {/* Saved Strats Popover */}
@@ -1385,12 +1390,20 @@ DRAWING & TOOLS
           )}
         </div>
 
-        {/* Right Side Panel: Events / Chat / Voice / Bookmarks */}
+        {/* Right / Bottom Responsive Panel: Squads (<xl) / Events / Chat / Voice / Bookmarks */}
         {!theater && (
-          <div className="flex w-96 shrink-0 flex-col gap-2.5">
+          <div className="flex max-h-72 w-full shrink-0 flex-col gap-2 xl:max-h-none xl:w-80">
             <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-slate-800 bg-slate-900/70 p-3">
               {/* Tabs */}
-              <div className="mb-2.5 flex items-center gap-1">
+              <div className="mb-2.5 flex flex-wrap items-center gap-1">
+                <button
+                  onClick={() => setRightTab('squads')}
+                  className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold transition xl:hidden ${
+                    rightTab === 'squads' ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  <Users className="h-3 w-3" /> 5v5
+                </button>
                 {([
                   ['events', `Events (${events.length})`],
                   ['chat', `Chat (${chats.length})`],
@@ -1408,6 +1421,21 @@ DRAWING & TOOLS
                   </button>
                 ))}
               </div>
+
+              {/* Tab 0: Mobile/Tablet/Laptop 5v5 Live Squads */}
+              {rightTab === 'squads' && (
+                <div className="flex-1 overflow-y-auto pr-1 xl:hidden">
+                  <ReplayRosterStrip
+                    players={interpolatedPlayers}
+                    tick={tick}
+                    voices={voices}
+                    blinds={blinds}
+                    followedSteamId={followedSteamId}
+                    onToggleFollow={toggleFollowPlayer}
+                    compact
+                  />
+                </div>
+              )}
 
               {/* Tab 1: Events */}
               {rightTab === 'events' && (
@@ -1960,14 +1988,28 @@ function getInterpolatedPlayers(round: ReplayRoundData | null, tick: number): Re
     let dyaw = p1.yaw - p0.yaw;
     while (dyaw > 180) dyaw -= 360;
     while (dyaw < -180) dyaw += 360;
+
+    // Snappy CS2 angular curve: micro-adjustments track smoothly, wide mouse flicks snap rapidly
+    const absYaw = Math.abs(dyaw);
+    let yawAlpha = alpha;
+    if (absYaw > 65) {
+      yawAlpha = Math.min(1, alpha * 2.8);
+    } else if (absYaw > 18) {
+      const inv = 1 - alpha;
+      yawAlpha = 1 - inv * inv * inv;
+    }
+
+    // Only flash tracer briefly at shot onset instead of holding a solid beam across frames
+    const briefFlash = (p0.isFiring && alpha < 0.32) || (!p0.isFiring && p1.isFiring && alpha > 0.78);
+
     return {
       ...p0,
       posX: p0.posX + (p1.posX - p0.posX) * alpha,
       posY: p0.posY + (p1.posY - p0.posY) * alpha,
-      yaw: p0.yaw + dyaw * alpha,
-      health: p1.health,
+      yaw: p0.yaw + dyaw * yawAlpha,
+      health: alpha < 0.5 ? p0.health : p1.health,
       isAlive: p0.isAlive && (alpha < 0.5 || p1.isAlive),
-      isFiring: p0.isFiring || p1.isFiring,
+      isFiring: briefFlash,
       activeWeapon: alpha < 0.5 ? p0.activeWeapon : p1.activeWeapon,
       utilityMask: alpha < 0.5 ? p0.utilityMask : p1.utilityMask
     };

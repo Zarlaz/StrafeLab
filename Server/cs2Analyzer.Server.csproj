@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>cs2Analyzer.Server</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Link shared cross-platform domain, parsing, SQLite, and analytics code -->
+    <Compile Include="..\Models\DomainModels.cs" Link="Core\Models\DomainModels.cs" />
+    <Compile Include="..\Models\ReplayModels.cs" Link="Core\Models\ReplayModels.cs" />
+    <Compile Include="..\Data\AppDatabase.cs" Link="Core\Data\AppDatabase.cs" />
+    <Compile Include="..\Data\AnalyticsRepository.cs" Link="Core\Data\AnalyticsRepository.cs" />
+    <Compile Include="..\Parsing\WeaponMetadata.cs" Link="Core\Parsing\WeaponMetadata.cs" />
+    <Compile Include="..\Parsing\TickHistoryBuffer.cs" Link="Core\Parsing\TickHistoryBuffer.cs" />
+    <Compile Include="..\Parsing\Cs2VoiceDecoder.cs" Link="Core\Parsing\Cs2VoiceDecoder.cs" />
+    <Compile Include="..\Parsing\CsDemoAnalyzer.cs" Link="Core\Parsing\CsDemoAnalyzer.cs" />
+    <Compile Include="..\Services\PlayerScoringService.cs" Link="Core\Services\PlayerScoringService.cs" />
+    <Compile Include="..\Services\WarmupCoachService.cs" Link="Core\Services\WarmupCoachService.cs" />
+    <Compile Include="..\Services\StatGlossary.cs" Link="Core\Services\StatGlossary.cs" />
+    <Compile Include="..\Services\SampleDataGenerator.cs" Link="Core\Services\SampleDataGenerator.cs" />
+    <Compile Include="..\Services\ExportService.cs" Link="Core\Services\ExportService.cs" />
+    <Compile Include="..\Services\DemoWatcherService.cs" Link="Core\Services\DemoWatcherService.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Concentus" Version="2.2.3" />
+    <PackageReference Include="DemoFile.Game.Cs" Version="0.47.1" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+  </ItemGroup>
+</Project>

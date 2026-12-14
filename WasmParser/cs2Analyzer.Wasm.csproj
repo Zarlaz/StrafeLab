@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>cs2Analyzer.Wasm</RootNamespace>
+    <RunAOTCompilation Condition="'$(EnableWasmAot)' == 'true'">true</RunAOTCompilation>
+    <PublishTrimmed>false</PublishTrimmed>
+    <WasmBuildNative Condition="'$(EnableWasmAot)' == 'true'">true</WasmBuildNative>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Models\DomainModels.cs" Link="Core\Models\DomainModels.cs" />
+    <Compile Include="..\Models\ReplayModels.cs" Link="Core\Models\ReplayModels.cs" />
+    <Compile Include="..\Parsing\WeaponMetadata.cs" Link="Core\Parsing\WeaponMetadata.cs" />
+    <Compile Include="..\Parsing\TickHistoryBuffer.cs" Link="Core\Parsing\TickHistoryBuffer.cs" />
+    <Compile Include="..\Parsing\Cs2VoiceDecoder.cs" Link="Core\Parsing\Cs2VoiceDecoder.cs" />
+    <Compile Include="..\Parsing\CsDemoAnalyzer.cs" Link="Core\Parsing\CsDemoAnalyzer.cs" />
+    <Compile Include="..\Services\PlayerScoringService.cs" Link="Core\Services\PlayerScoringService.cs" />
+    <Compile Include="..\Services\WarmupCoachService.cs" Link="Core\Services\WarmupCoachService.cs" />
+    <Compile Include="..\Services\StatGlossary.cs" Link="Core\Services\StatGlossary.cs" />
+    <Compile Include="..\Services\SampleDataGenerator.cs" Link="Core\Services\SampleDataGenerator.cs" />
+    <Compile Include="..\Server\MapCatalog.cs" Link="Core\Services\MapCatalog.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Concentus" Version="2.2.3" />
+    <PackageReference Include="DemoFile.Game.Cs" Version="0.47.1" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="cs2Analyzer.Views.HabitLabPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:lvc="using:LiveChartsCore.SkiaSharpView.WinUI"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <ScrollViewer Padding="24">
+        <StackPanel Spacing="20">
+            <StackPanel Spacing="4">
+                <TextBlock FontSize="26" FontWeight="SemiBold" Text="Habit Lab, Session Fatigue &amp; Warmup Coach" />
+                <TextBlock
+                    x:Name="HabitSubtitleText"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="Tracks utility waste on death, flash efficiency, trade discipline, engagement styles, and session fatigue." />
+            </StackPanel>
+
+            <!-- 4 KPI Cards -->
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="UNUSED UTILITY ON DEATH" />
+                        <TextBlock x:Name="KpiUtilWaste" FontSize="28" FontWeight="Bold" Foreground="#F97316" Text="--" />
+                        <TextBlock x:Name="KpiUtilWasteSub" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="$0 total wasted" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="1" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="ENEMIES BLINDED" />
+                        <TextBlock x:Name="KpiFlashes" FontSize="28" FontWeight="Bold" Foreground="#38BDF8" Text="--" />
+                        <TextBlock x:Name="KpiFlashesSub" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Avg blind: -- | Team: 0" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="TRADE DISCIPLINE" />
+                        <TextBlock x:Name="KpiTrades" FontSize="28" FontWeight="Bold" Foreground="#22C55E" Text="--" />
+                        <TextBlock x:Name="KpiTradesSub" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="0 trades vs 0 untraded deaths" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="3" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="AVG TIME-TO-DAMAGE" />
+                        <TextBlock x:Name="KpiTtd" FontSize="28" FontWeight="Bold" Text="--" />
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Target: &lt; 500 ms" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Charts Row: Session Fatigue + Tap/Burst/Spray -->
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="2*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Padding="20" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="8">
+                        <TextBlock FontSize="18" FontWeight="SemiBold" Text="Session Fatigue Curve (&quot;Stop Queuing&quot; Detector)" />
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Groups matches played within 3 hours into a session to track whether mechanics drop after Game 2–3." />
+                        <lvc:CartesianChart x:Name="FatigueChart" Height="270" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="1" Padding="20" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="8">
+                        <TextBlock FontSize="18" FontWeight="SemiBold" Text="Tap vs. Burst vs. Spray" />
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="1-tap | 2–4 shot burst | 5+ spray" />
+                        <lvc:PieChart x:Name="SprayPieChart" Height="270" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Personalized Warmup Coach Prescription -->
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <StackPanel Spacing="12">
+                    <StackPanel Spacing="2">
+                        <TextBlock FontSize="18" FontWeight="SemiBold" Text="Personalized Pre-Game Warmup Prescription" />
+                        <TextBlock
+                            FontSize="13"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="Automatically tailored to your biggest statistical leaks across parsed demos." />
+                    </StackPanel>
+
+                    <StackPanel x:Name="WarmupDrillsPanel" Spacing="10" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

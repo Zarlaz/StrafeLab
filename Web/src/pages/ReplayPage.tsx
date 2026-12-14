@@ -1,0 +1,1961 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bookmark,
+  Camera,
+  Download,
+  Eraser,
+  HelpCircle,
+  Layers,
+  Maximize2,
+  Minimize2,
+  Pause,
+  PenTool,
+  Play,
+  Redo2,
+  RotateCcw,
+  Save,
+  SkipBack,
+  SkipForward,
+  Trash2,
+  Undo2,
+  Volume2,
+  VolumeX,
+  Zap,
+  Circle as CircleIcon,
+  Minus,
+  MoveUpRight,
+  FolderOpen
+} from 'lucide-react';
+import {
+  api,
+  MapMetadata,
+  MatchBookmark,
+  MatchChatMessage,
+  MatchRecord,
+  MatchTimelineEvent,
+  MatchVoiceSegment,
+  radarImageUrl,
+  ReplayBlindEvent,
+  ReplayPlayerState,
+  ReplayRoundData,
+  ReplayUtilityEvent,
+  SavedStrat,
+  shortWeaponTag,
+  worldToRadar
+} from '../api/client';
+import { useReplayAudio, VoiceSideFilter } from '../components/replay/useReplayAudio';
+
+type DrawTool = 'brush' | 'arrow' | 'line' | 'circle' | 'eraser';
+type RightTab = 'events' | 'chat' | 'voice' | 'bookmarks';
+
+interface Stroke {
+  tool: DrawTool;
+  color: string;
+  width: number;
+  dashed: boolean;
+  points: [number, number][];
+}
+
+interface Props {
+  refreshKey: number;
+  initialTarget: { matchId: number; round?: number; tick?: number } | null;
+  onTargetChange?: (target: { matchId: number; round?: number; tick?: number } | null) => void;
+}
+
+const SPEEDS = [0.25, 0.5, 1, 2, 4];
+const COLORS = ['#38bdf8', '#f59e0b', '#ef4444', '#22c55e', '#ffffff', '#a855f7'];
+
+export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }: Props) {
+  const [matches, setMatches] = useState<MatchRecord[]>([]);
+  const [matchId, setMatchId] = useState<number>(0);
+  const [mapMeta, setMapMeta] = useState<MapMetadata | null>(null);
+  const [rounds, setRounds] = useState<number[]>([]);
+  const [roundIdx, setRoundIdx] = useState<number>(0);
+  const [winners, setWinners] = useState<Record<string, number>>({});
+  const [bookmarks, setBookmarks] = useState<MatchBookmark[]>([]);
+  const [strats, setStrats] = useState<SavedStrat[]>([]);
+
+  const [roundData, setRoundData] = useState<ReplayRoundData | null>(null);
+  const [events, setEvents] = useState<MatchTimelineEvent[]>([]);
+  const [utilities, setUtilities] = useState<ReplayUtilityEvent[]>([]);
+  const [blinds, setBlinds] = useState<ReplayBlindEvent[]>([]);
+  const [chats, setChats] = useState<MatchChatMessage[]>([]);
+  const [voices, setVoices] = useState<MatchVoiceSegment[]>([]);
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [speedIdx, setSpeedIdx] = useState(2);
+  const [tick, setTick] = useState(0);
+  const [selectedEvent, setSelectedEvent] = useState<MatchTimelineEvent | null>(null);
+  const [followedSteamId, setFollowedSteamId] = useState<string | null>(null);
+  const [followedName, setFollowedName] = useState<string>('');
+
+  // UI panels & layers
+  const [rightTab, setRightTab] = useState<RightTab>('events');
+  const [eventFilter, setEventFilter] = useState<string>('all');
+  const [theater, setTheater] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
+  const [showLayers, setShowLayers] = useState(false);
+  const [showStratsMenu, setShowStratsMenu] = useState(false);
+  const [stratName, setStratName] = useState('');
+  const [bookmarkNote, setBookmarkNote] = useState('');
+  const [toast, setToast] = useState('');
+
+  const [layers, setLayers] = useState({
+    utility: true,
+    cones: true,
+    trails: true,
+    names: true,
+    autoAdvance: true,
+    skipFreeze: true,
+    lowerFloor: false
+  });
+
+  // Voice controls (Team filter + per-player mute + volume + Web Audio API lifecycle)
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [voiceSideFilter, setVoiceSideFilter] = useState<VoiceSideFilter>('all');
+  const [voiceVolume, setVoiceVolume] = useState(0.85);
+  const [mutedSpeakers, setMutedSpeakers] = useState<Set<string>>(new Set());
+  const { playedVoiceRef, playVoiceSegment, stopAllAudio, resetPlayed } = useReplayAudio(
+    voiceEnabled,
+    voiceSideFilter,
+    mutedSpeakers,
+    voiceVolume
+  );
+  const pendingSeekTickRef = useRef<number | null>(initialTarget?.tick ?? null);
+
+  // Telestrator state
+  const [drawTool, setDrawTool] = useState<DrawTool>('brush');
+  const [brushColor, setBrushColor] = useState(COLORS[0]);
+  const [brushWidth, setBrushWidth] = useState(4.5);
+  const [brushDashed, setBrushDashed] = useState(false);
+  const [strokes, setStrokes] = useState<Stroke[]>([]);
+  const [redoStack, setRedoStack] = useState<Stroke[]>([]);
+  const activeStrokeRef = useRef<Stroke | null>(null);
+
+  // Canvas, Radar image, Zoom/Pan refs
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const radarImgRef = useRef<HTMLImageElement | null>(null);
+  const radarBoundsRef = useRef({ left: 0, top: 0, width: 1024, height: 1024, midX: 512, midY: 512 });
+  const [zoom, setZoom] = useState(1);
+  const viewRef = useRef({ zoom: 1, panX: 0, panY: 0, scale: 1, offX: 0, offY: 0, w: 1200, h: 800 });
+  const panStateRef = useRef({ active: false, lastX: 0, lastY: 0, lastRightClickMs: 0 });
+  const hudCardHitboxesRef = useRef<{ x: number; y: number; w: number; h: number; steamId: string; name: string }[]>([]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 2800);
+  }, []);
+
+  // Load match list
+  useEffect(() => {
+    if (initialTarget?.tick) pendingSeekTickRef.current = initialTarget.tick;
+    api.matches().then((list) => {
+      setMatches(list);
+      if (initialTarget?.matchId && list.some((m) => m.id === initialTarget.matchId)) {
+        setMatchId(initialTarget.matchId);
+      } else if (list.length > 0 && !list.some((m) => m.id === matchId)) {
+        setMatchId(list[0].id);
+      }
+    }).catch(() => {});
+  }, [refreshKey, initialTarget?.matchId, initialTarget?.round, initialTarget?.tick]);
+
+  // Load match meta (rounds, winners, map, bookmarks, strats)
+  useEffect(() => {
+    if (!matchId) return;
+    setIsPlaying(false);
+    api.replayMeta(matchId).then((meta) => {
+      setMapMeta(meta.map);
+      setRounds(meta.rounds);
+      setWinners(meta.winners);
+      setBookmarks(meta.bookmarks);
+      let idx = 0;
+      if (initialTarget?.matchId === matchId && initialTarget.round) {
+        const found = meta.rounds.indexOf(initialTarget.round);
+        if (found >= 0) idx = found;
+      }
+      setRoundIdx(idx);
+      api.strats(meta.map.mapName).then(setStrats).catch(() => {});
+    }).catch(() => {});
+  }, [matchId]);
+
+  // Load radar PNG image
+  useEffect(() => {
+    if (!mapMeta) return;
+    const lower = Boolean(mapMeta.lowerZThreshold && layers.lowerFloor);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.src = radarImageUrl(mapMeta.mapName, lower);
+    img.onload = () => {
+      radarImgRef.current = img;
+      radarBoundsRef.current = computeRadarBounds(img);
+      drawCanvas();
+    };
+  }, [mapMeta, layers.lowerFloor]);
+
+  // Load round data
+  const currentRound = rounds[roundIdx];
+  useEffect(() => {
+    if (!matchId || !currentRound) return;
+    setIsPlaying(false);
+    resetPlayed();
+    setStrokes([]);
+    setRedoStack([]);
+    setSelectedEvent(null);
+    onTargetChange?.({ matchId, round: currentRound });
+
+    api.replayRound(matchId, currentRound).then((d) => {
+      setRoundData(d.roundData);
+      setEvents(d.events);
+      setUtilities(d.utilities);
+      setBlinds(d.blinds);
+      setChats(d.chats);
+      setVoices(d.voices);
+      if (d.roundData) {
+        const pending = pendingSeekTickRef.current;
+        pendingSeekTickRef.current = null;
+        if (pending !== null) {
+          setTick(Math.max(d.roundData.startTick, Math.min(d.roundData.endTick, pending)));
+        } else {
+          const startT = layers.skipFreeze ? findFirstMovementTick(d.roundData) : d.roundData.startTick;
+          setTick(startT);
+        }
+      }
+    }).catch(() => {});
+  }, [matchId, currentRound, resetPlayed]);
+
+  // Stop active voice audio whenever playback is paused
+  useEffect(() => {
+    if (!isPlaying) stopAllAudio();
+  }, [isPlaying, stopAllAudio]);
+
+  // Playback animation loop
+  const tickRef = useRef(tick);
+  tickRef.current = tick;
+  const speed = SPEEDS[speedIdx];
+
+  useEffect(() => {
+    if (!isPlaying || !roundData) return;
+    let raf = 0;
+    let last = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      const next = tickRef.current + 64 * speed * dt;
+
+      if (voiceEnabled && speed <= 1.5) {
+        for (const v of voices) {
+          if (next >= v.startTick && next <= v.startTick + 20 && !playedVoiceRef.current.has(v.id)) {
+            playedVoiceRef.current.add(v.id);
+            playVoiceSegment(v);
+          }
+        }
+      }
+
+      if (next >= roundData.endTick) {
+        if (layers.autoAdvance && roundIdx < rounds.length - 1) {
+          setRoundIdx((i) => i + 1);
+          setTimeout(() => setIsPlaying(true), 250);
+        } else {
+          setTick(roundData.endTick);
+          setIsPlaying(false);
+        }
+        return;
+      }
+
+      setTick(next);
+      raf = requestAnimationFrame(step);
+    };
+
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [isPlaying, roundData, speed, voiceEnabled, voices, playVoiceSegment, layers.autoAdvance, roundIdx, rounds.length]);
+
+  const seekTo = useCallback((t: number) => {
+    if (!roundData) return;
+    resetPlayed();
+    setTick(Math.max(roundData.startTick, Math.min(roundData.endTick, t)));
+  }, [roundData, resetPlayed]);
+
+  const jumpToKill = useCallback((forward: boolean) => {
+    if (!roundData) return;
+    const kills = events.filter((e) => e.eventType === 'Kill').sort((a, b) => a.tick - b.tick);
+    if (kills.length === 0) return;
+    const target = forward
+      ? kills.find((k) => k.tick > tickRef.current + 32) ?? kills[0]
+      : [...kills].reverse().find((k) => k.tick < tickRef.current - 64) ?? kills[kills.length - 1];
+    setSelectedEvent(target);
+    seekTo(Math.max(roundData.startTick, target.tick - 96));
+  }, [events, roundData, seekTo]);
+
+  const resetView = useCallback(() => {
+    viewRef.current.zoom = 1;
+    viewRef.current.panX = 0;
+    viewRef.current.panY = 0;
+    setZoom(1);
+    setFollowedSteamId(null);
+    setFollowedName('');
+  }, []);
+
+  const undoStroke = useCallback(() => {
+    setStrokes((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setRedoStack((r) => [...r, last]);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  const redoStroke = useCallback(() => {
+    setRedoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setStrokes((s) => [...s, last]);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  const clearStrokes = useCallback(() => {
+    setStrokes([]);
+    setRedoStack([]);
+    activeStrokeRef.current = null;
+  }, []);
+
+  const addQuickBookmark = useCallback(async (customNote?: string) => {
+    if (!matchId || !currentRound) return;
+    const sec = roundData ? Math.max(0, (tickRef.current - roundData.startTick) / 64).toFixed(1) : '0.0';
+    const note = customNote?.trim() || `R${currentRound} @ ${sec}s`;
+    await api.addBookmark(matchId, currentRound, Math.round(tickRef.current), note);
+    const updated = await api.bookmarks(matchId);
+    setBookmarks(updated);
+    setBookmarkNote('');
+    showToast(`★ Bookmarked: ${note}`);
+  }, [matchId, currentRound, roundData, showToast]);
+
+  // Global Keyboard Shortcuts (Space ALWAYS plays/pauses!)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setIsPlaying((p) => !p);
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      if (e.key === 'ArrowLeft' || key === 'j') {
+        e.preventDefault();
+        seekTo(tickRef.current - (e.shiftKey ? 640 : 192));
+      } else if (e.key === 'ArrowRight' || key === 'l') {
+        e.preventDefault();
+        seekTo(tickRef.current + (e.shiftKey ? 640 : 192));
+      } else if (e.key === ',') {
+        seekTo(tickRef.current - 16);
+      } else if (e.key === '.') {
+        seekTo(tickRef.current + 16);
+      } else if (e.key === '[' || key === 'p' || e.key === 'PageUp') {
+        setRoundIdx((i) => Math.max(0, i - 1));
+      } else if (e.key === ']' || key === 'n' || e.key === 'PageDown') {
+        setRoundIdx((i) => Math.min(rounds.length - 1, i + 1));
+      } else if (key === 'k') {
+        jumpToKill(!e.shiftKey);
+      } else if (e.key === 'Home' && roundData) {
+        seekTo(layers.skipFreeze ? findFirstMovementTick(roundData) : roundData.startTick);
+      } else if (e.key === 'End' && roundData) {
+        seekTo(roundData.endTick);
+      } else if (e.key === '-' || e.key === '_') {
+        setSpeedIdx((i) => Math.max(0, i - 1));
+      } else if (e.key === '=' || e.key === '+') {
+        setSpeedIdx((i) => Math.min(SPEEDS.length - 1, i + 1));
+      } else if (e.key === '1') setDrawTool('brush');
+      else if (e.key === '2') setDrawTool('arrow');
+      else if (e.key === '3') setDrawTool('line');
+      else if (e.key === '4') setDrawTool('circle');
+      else if (e.key === '5') setDrawTool('eraser');
+      else if (key === 'z') { e.preventDefault(); undoStroke(); }
+      else if (key === 'y') { e.preventDefault(); redoStroke(); }
+      else if (key === 'x' || e.key === 'Delete') { e.preventDefault(); clearStrokes(); }
+      else if (key === 'r' || e.key === '0') resetView();
+      else if (key === 'm') setVoiceEnabled((v) => !v);
+      else if (key === 'h') setTheater((t) => !t);
+      else if (key === 'b') addQuickBookmark();
+      else if (e.key === '?' || e.key === '/') setShowHelp((h) => !h);
+      else if (e.key === 'Escape') {
+        setShowHelp(false);
+        setFollowedSteamId(null);
+        setFollowedName('');
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [rounds.length, roundData, layers.skipFreeze, seekTo, jumpToKill, undoStroke, redoStroke, clearStrokes, resetView, addQuickBookmark]);
+
+  // Interpolate players at current tick
+  const interpolatedPlayers = useMemo(
+    () => getInterpolatedPlayers(roundData, tick),
+    [roundData, tick]
+  );
+
+  // Canvas 60fps Renderer
+  const drawCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    if (!canvas || !container || !mapMeta) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const rect = container.getBoundingClientRect();
+    const w = Math.max(300, Math.floor(rect.width));
+    const h = Math.max(300, Math.floor(rect.height));
+
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#090e1a';
+    ctx.fillRect(0, 0, w, h);
+
+    const v = viewRef.current;
+    const rb = radarBoundsRef.current;
+    v.w = w;
+    v.h = h;
+    const baseScale = Math.min((w - 24) / Math.max(rb.width, 1), (h - 24) / Math.max(rb.height, 1));
+    const scale = baseScale * v.zoom;
+
+    if (followedSteamId && v.zoom > 1.02) {
+      const fp = interpolatedPlayers.find((p) => p.steamId === followedSteamId && p.isAlive);
+      if (fp) {
+        const [fpx, fpy] = worldToRadar(mapMeta, fp.posX, fp.posY, 1024);
+        v.panX = (rb.midX - fpx) * scale;
+        v.panY = (rb.midY - fpy) * scale;
+      }
+    }
+
+    const offX = w / 2 - rb.midX * scale + v.panX;
+    const offY = h / 2 - rb.midY * scale + v.panY;
+    v.scale = scale;
+    v.offX = offX;
+    v.offY = offY;
+
+    const ms = Math.max(0.65, Math.min(1.2, 4.4 / Math.max(mapMeta.scale, 1)));
+
+    ctx.save();
+    ctx.translate(offX, offY);
+    ctx.scale(scale, scale);
+
+    // 1. Official CS2 Radar PNG
+    if (radarImgRef.current) {
+      ctx.drawImage(radarImgRef.current, 0, 0, 1024, 1024);
+    }
+
+    // 2. Movement Trails
+    if (layers.trails && roundData) {
+      const trailFrames = roundData.frames.filter((f) => f.tick >= tick - 140 && f.tick <= tick);
+      for (let i = 1; i < trailFrames.length; i++) {
+        const prev = trailFrames[i - 1];
+        const curr = trailFrames[i];
+        const alpha = (i / trailFrames.length) * 0.4;
+        const pMap = new Map(prev.players.map((p) => [p.steamId, p]));
+        for (const p of curr.players) {
+          const pp = pMap.get(p.steamId);
+          if (!p.isAlive || !pp || !pp.isAlive) continue;
+          const [x1, y1] = worldToRadar(mapMeta, pp.posX, pp.posY, 1024);
+          const [x2, y2] = worldToRadar(mapMeta, p.posX, p.posY, 1024);
+          ctx.strokeStyle = p.side === 3 ? `rgba(56,189,248,${alpha})` : `rgba(245,158,11,${alpha})`;
+          ctx.lineWidth = 3 * ms;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // 3. Tactical Utility Layer + Animated Flight Arcs
+    let bombActive = false;
+    let bombRemSec = 0;
+    if (layers.utility) {
+      const unitToPx = 1 / Math.max(mapMeta.scale, 1);
+      for (const u of utilities) {
+        // Animated pre-detonation flight projectile (0.7s before StartTick)
+        if (tick >= u.startTick - 45 && tick < u.startTick && (u.throwX !== u.landX || u.throwY !== u.landY)) {
+          const prog = (tick - (u.startTick - 45)) / 45;
+          const [tx, ty] = worldToRadar(mapMeta, u.throwX, u.throwY, 1024);
+          const [lx, ly] = worldToRadar(mapMeta, u.landX, u.landY, 1024);
+          const cx = tx + (lx - tx) * prog;
+          const cy = ty + (ly - ty) * prog;
+          ctx.strokeStyle = 'rgba(226,232,240,0.45)';
+          ctx.lineWidth = 2 * ms;
+          ctx.setLineDash([6, 5]);
+          ctx.beginPath();
+          ctx.moveTo(tx, ty);
+          ctx.lineTo(cx, cy);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = u.utilityType === 'Molotov' ? '#fb923c' : u.utilityType === 'Flashbang' ? '#ffffff' : '#cbd5e1';
+          ctx.beginPath();
+          ctx.arc(cx, cy, 4.5 * ms, 0, Math.PI * 2);
+          ctx.fill();
+          continue;
+        }
+
+        if (tick < u.startTick || tick > u.endTick) continue;
+        const [lx, ly] = worldToRadar(mapMeta, u.landX, u.landY, 1024);
+        const elapsed = tick - u.startTick;
+        const dur = Math.max(1, u.endTick - u.startTick);
+        const prog = Math.min(1, Math.max(0, elapsed / dur));
+
+        if (u.utilityType === 'Smoke') {
+          const r = Math.min(44, Math.max(24, 144 * unitToPx)) * Math.min(1, Math.max(0.35, elapsed / 24));
+          const fade = prog > 0.88 ? (1 - prog) / 0.12 : 1;
+          const grad = ctx.createRadialGradient(lx, ly, 0, lx, ly, r);
+          grad.addColorStop(0, `rgba(203,213,225,${0.72 * fade})`);
+          grad.addColorStop(0.65, `rgba(148,163,184,${0.55 * fade})`);
+          grad.addColorStop(1, `rgba(100,116,139,${0.08 * fade})`);
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(lx, ly, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = `rgba(226,232,240,${0.75 * fade})`;
+          ctx.lineWidth = 2.5 * ms;
+          ctx.beginPath();
+          ctx.arc(lx, ly, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (1 - prog));
+          ctx.stroke();
+        } else if (u.utilityType === 'Molotov') {
+          const r = Math.min(36, Math.max(20, 120 * unitToPx)) * (0.92 + 0.08 * Math.sin(tick * 0.45));
+          const fade = prog > 0.85 ? (1 - prog) / 0.15 : 1;
+          const grad = ctx.createRadialGradient(lx, ly, 0, lx, ly, r);
+          grad.addColorStop(0, `rgba(254,240,138,${0.75 * fade})`);
+          grad.addColorStop(0.55, `rgba(249,115,22,${0.65 * fade})`);
+          grad.addColorStop(1, `rgba(220,38,38,${0.15 * fade})`);
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(lx, ly, r, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (u.utilityType === 'Flashbang') {
+          const r = (14 + prog * 34) * ms;
+          const a = 1 - prog;
+          ctx.strokeStyle = `rgba(255,255,255,${a})`;
+          ctx.lineWidth = 3 * ms;
+          ctx.beginPath();
+          ctx.arc(lx, ly, r, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (u.utilityType === 'HeGrenade') {
+          const r = (12 + prog * 44) * ms;
+          const a = 1 - prog;
+          ctx.fillStyle = `rgba(239,68,68,${0.35 * a})`;
+          ctx.strokeStyle = `rgba(249,115,22,${a})`;
+          ctx.lineWidth = 3.5 * ms;
+          ctx.beginPath();
+          ctx.arc(lx, ly, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else if (u.utilityType === 'Bomb') {
+          bombActive = true;
+          bombRemSec = Math.max(0, (u.endTick - tick) / 64);
+          const pulse = (14 + 10 * (0.5 + 0.5 * Math.sin(tick * 0.25))) * ms;
+          ctx.fillStyle = 'rgba(239,68,68,0.35)';
+          ctx.beginPath();
+          ctx.arc(lx, ly, pulse, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ef4444';
+          ctx.beginPath();
+          ctx.arc(lx, ly, 11 * ms, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fff';
+          ctx.font = `bold ${11 * ms}px sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText('C4', lx, ly + 4 * ms);
+        }
+      }
+    }
+
+    // 4. Active / Selected Event Vectors
+    const activeEvs = events.filter(
+      (ev) => (ev.eventType === 'Kill' || ev.eventType === 'Engagement') && Math.abs(ev.tick - tick) <= 44
+    );
+    if (selectedEvent && !activeEvs.includes(selectedEvent)) activeEvs.push(selectedEvent);
+    for (const ev of activeEvs) {
+      if ((ev.posX === 0 && ev.posY === 0) || (ev.targetX === 0 && ev.targetY === 0)) continue;
+      const [ax, ay] = worldToRadar(mapMeta, ev.posX, ev.posY, 1024);
+      const [tx, ty] = worldToRadar(mapMeta, ev.targetX, ev.targetY, 1024);
+      const isSel = ev === selectedEvent;
+      ctx.strokeStyle = ev.eventType === 'Kill' ? (isSel ? '#ef4444' : 'rgba(239,68,68,0.65)') : 'rgba(250,204,21,0.7)';
+      ctx.lineWidth = (isSel ? 4 : 2.2) * ms;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+    }
+
+    // 5. Players + Cones + Blind Effect + Speaking Rings + HP Bars
+    let ctAlive = 0;
+    let tAlive = 0;
+    for (const p of interpolatedPlayers) {
+      const [px, py] = worldToRadar(mapMeta, p.posX, p.posY, 1024);
+      const teamCol = p.side === 3 ? '#38bdf8' : '#f59e0b';
+      const dotR = 10.5 * ms;
+
+      if (!p.isAlive) {
+        const xr = 6 * ms;
+        ctx.strokeStyle = p.side === 3 ? 'rgba(56,189,248,0.45)' : 'rgba(245,158,11,0.45)';
+        ctx.lineWidth = 2.6 * ms;
+        ctx.beginPath();
+        ctx.moveTo(px - xr, py - xr);
+        ctx.lineTo(px + xr, py + xr);
+        ctx.moveTo(px + xr, py - xr);
+        ctx.lineTo(px - xr, py + xr);
+        ctx.stroke();
+        continue;
+      }
+
+      if (p.side === 3) ctAlive++; else tAlive++;
+      const rad = (-p.yaw * Math.PI) / 180;
+      const activeBlind = blinds.find((b) => b.victimSteamId === p.steamId && tick >= b.startTick && tick <= b.endTick);
+      const isSpeaking = voices.some(
+        (vs) =>
+          vs.speakerSteamId === p.steamId &&
+          tick >= vs.startTick &&
+          tick <= vs.endTick &&
+          (voiceSideFilter === 'all' || (voiceSideFilter === 'ct' && vs.side === 3) || (voiceSideFilter === 't' && vs.side === 2)) &&
+          !mutedSpeakers.has(vs.speakerSteamId)
+      );
+
+      // Animated speaking ring
+      if (isSpeaking) {
+        const wave = 0.5 + 0.5 * Math.sin(tick * 0.35);
+        ctx.strokeStyle = `rgba(34,197,94,${0.85 - wave * 0.45})`;
+        ctx.lineWidth = 2.6 * ms;
+        ctx.beginPath();
+        ctx.arc(px, py, (15 + wave * 8) * ms, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Vision cone
+      if (layers.cones) {
+        const len = 36 * ms;
+        ctx.fillStyle = activeBlind ? 'rgba(255,255,255,0.45)' : p.side === 3 ? 'rgba(56,189,248,0.28)' : 'rgba(245,158,11,0.28)';
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + Math.cos(rad - 0.42) * len, py + Math.sin(rad - 0.42) * len);
+        ctx.lineTo(px + Math.cos(rad + 0.42) * len, py + Math.sin(rad + 0.42) * len);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Muzzle flash
+      if (p.isFiring) {
+        ctx.strokeStyle = 'rgba(254,240,138,0.75)';
+        ctx.lineWidth = 2.2 * ms;
+        ctx.beginPath();
+        ctx.moveTo(px + Math.cos(rad) * 12 * ms, py + Math.sin(rad) * 12 * ms);
+        ctx.lineTo(px + Math.cos(rad) * 58 * ms, py + Math.sin(rad) * 58 * ms);
+        ctx.stroke();
+      }
+
+      // Blinded glow aura
+      if (activeBlind) {
+        const remRatio = Math.max(0, Math.min(1, (activeBlind.endTick - tick) / Math.max(1, activeBlind.endTick - activeBlind.startTick)));
+        const grad = ctx.createRadialGradient(px, py, 0, px, py, 25 * ms);
+        grad.addColorStop(0, `rgba(255,255,255,${0.85 * remRatio + 0.15})`);
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(px, py, 25 * ms, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Player dot
+      ctx.fillStyle = activeBlind ? '#ffffff' : teamCol;
+      ctx.beginPath();
+      ctx.arc(px, py, dotR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = followedSteamId === p.steamId ? '#facc15' : '#ffffff';
+      ctx.lineWidth = (followedSteamId === p.steamId ? 3.5 : 2) * ms;
+      ctx.stroke();
+
+      // Name + HP bar
+      if (layers.names) {
+        const hpRatio = Math.max(0, Math.min(1, p.health / 100));
+        const hw = 14 * ms;
+        ctx.fillStyle = 'rgba(15,23,42,0.85)';
+        ctx.fillRect(px - hw, py + 12 * ms, hw * 2, 4 * ms);
+        ctx.fillStyle = hpRatio > 0.55 ? '#22c55e' : hpRatio > 0.25 ? '#facc15' : '#ef4444';
+        ctx.fillRect(px - hw, py + 12 * ms, hw * 2 * hpRatio, 4 * ms);
+
+        const label = isSpeaking ? `🔊 ${p.name}` : p.name;
+        ctx.font = `bold ${12.5 * ms}px sans-serif`;
+        const tw = ctx.measureText(label).width;
+        ctx.fillStyle = 'rgba(15,23,42,0.8)';
+        ctx.fillRect(px - tw / 2 - 4 * ms, py + 18 * ms, tw + 8 * ms, 15 * ms);
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.fillText(label, px, py + 29.5 * ms);
+      }
+    }
+
+    // 6. Telestrator Strokes + Distance/Rotate Ruler
+    const allStrokes = activeStrokeRef.current ? [...strokes, activeStrokeRef.current] : strokes;
+    for (const s of allStrokes) {
+      if (s.points.length < 2) continue;
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = s.width;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.setLineDash(s.dashed ? [12, 8] : []);
+
+      const p0 = s.points[0];
+      const p1 = s.points[s.points.length - 1];
+      if (s.tool === 'brush') {
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        for (let i = 1; i < s.points.length; i++) ctx.lineTo(s.points[i][0], s.points[i][1]);
+        ctx.stroke();
+      } else if (s.tool === 'line') {
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.lineTo(p1[0], p1[1]);
+        ctx.stroke();
+      } else if (s.tool === 'arrow') {
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]);
+        ctx.lineTo(p1[0], p1[1]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const ang = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+        const head = Math.max(14, s.width * 4);
+        ctx.beginPath();
+        ctx.moveTo(p1[0], p1[1]);
+        ctx.lineTo(p1[0] - Math.cos(ang - 0.5) * head, p1[1] - Math.sin(ang - 0.5) * head);
+        ctx.moveTo(p1[0], p1[1]);
+        ctx.lineTo(p1[0] - Math.cos(ang + 0.5) * head, p1[1] - Math.sin(ang + 0.5) * head);
+        ctx.stroke();
+      } else if (s.tool === 'circle') {
+        const r = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+        ctx.fillStyle = `${s.color}28`;
+        ctx.beginPath();
+        ctx.arc(p0[0], p0[1], r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // Distance & knife rotate-time ruler while actively dragging arrow/line
+      if (s === activeStrokeRef.current && (s.tool === 'arrow' || s.tool === 'line')) {
+        const distPx = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+        if (distPx > 14) {
+          const units = Math.round(distPx * mapMeta.scale);
+          const knifeSec = (units / 250).toFixed(1);
+          const lbl = `${units}u • ${knifeSec}s knife`;
+          const mx = (p0[0] + p1[0]) / 2;
+          const my = (p0[1] + p1[1]) / 2 - 12 * ms;
+          ctx.font = `bold ${12.5 * ms}px monospace`;
+          const lw = ctx.measureText(lbl).width;
+          ctx.fillStyle = 'rgba(15,23,42,0.9)';
+          ctx.fillRect(mx - lw / 2 - 6 * ms, my - 13 * ms, lw + 12 * ms, 18 * ms);
+          ctx.fillStyle = '#38bdf8';
+          ctx.textAlign = 'center';
+          ctx.fillText(lbl, mx, my);
+        }
+      }
+    }
+
+    ctx.restore();
+
+    // 7. Broadcast HUD (Top-center scoreboard, Top-right Killfeed, Bottom-center Chat, Clickable 5v5 Rosters)
+    if (roundData) {
+      const sec = Math.max(0, (tick - roundData.startTick) / 64);
+      const clockStr = `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`;
+      const pillW = bombActive ? 380 : 285;
+      const left = (w - pillW) / 2;
+      ctx.fillStyle = 'rgba(15,23,42,0.88)';
+      ctx.strokeStyle = 'rgba(51,65,85,0.85)';
+      ctx.lineWidth = 1.5;
+      roundRect(ctx, left, 10, pillW, 34, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = 'bold 13px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillText(`CT ${ctAlive}`, left + 14, 31);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.fillText(`R${roundData.round} • ${clockStr}`, bombActive ? left + 140 : left + pillW / 2, 31);
+      if (bombActive) {
+        ctx.fillStyle = '#f87171';
+        ctx.fillText(`C4 ${bombRemSec.toFixed(1)}s`, left + 250, 31);
+      }
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillText(`${tAlive} T`, left + pillW - 14, 31);
+
+      // Top-right Live Killfeed
+      const recentKills = events
+        .filter((ev) => ev.eventType === 'Kill' && ev.tick <= tick && tick - ev.tick <= 320)
+        .sort((a, b) => b.tick - a.tick)
+        .slice(0, 3);
+      let ky = 12;
+      ctx.font = 'bold 11.5px sans-serif';
+      for (const k of recentKills) {
+        const line = `${k.actorName} [${shortWeaponTag(k.weapon)}${k.wasHeadshot ? ' HS' : ''}] ${k.targetName}`;
+        const lw = ctx.measureText(line).width;
+        ctx.fillStyle = 'rgba(15,23,42,0.88)';
+        ctx.strokeStyle = 'rgba(239,68,68,0.65)';
+        ctx.lineWidth = 1;
+        roundRect(ctx, w - lw - 24, ky, lw + 14, 22, 5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'left';
+        ctx.fillText(line, w - lw - 17, ky + 15);
+        ky += 26;
+      }
+
+      // Bottom-center Fading Live Chat
+      const recentChats = chats
+        .filter((c) => c.tick <= tick && tick - c.tick <= 384)
+        .slice(-3);
+      let cy = h - 16 - recentChats.length * 23;
+      ctx.font = 'bold 11.5px sans-serif';
+      for (const c of recentChats) {
+        const line = `${c.isTeamChat ? '[TEAM] ' : ''}${c.senderName}: ${c.message}`;
+        const lw = ctx.measureText(line).width;
+        ctx.fillStyle = 'rgba(15,23,42,0.85)';
+        roundRect(ctx, (w - lw) / 2 - 8, cy, lw + 16, 20, 5);
+        ctx.fill();
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'center';
+        ctx.fillText(line, w / 2, cy + 14);
+        cy += 23;
+      }
+
+      // Bottom Clickable 5v5 Team Roster Cards
+      const hitboxes: { x: number; y: number; w: number; h: number; steamId: string; name: string }[] = [];
+      const drawRoster = (team: ReplayPlayerState[], isLeft: boolean, accent: string) => {
+        const cw = 216;
+        const ch = 34;
+        const startY = h - 12 - team.length * (ch + 4);
+        const rx = isLeft ? 10 : w - cw - 10;
+
+        team.forEach((p, idx) => {
+          const ry = startY + idx * (ch + 4);
+          hitboxes.push({ x: rx, y: ry, w: cw, h: ch, steamId: p.steamId, name: p.name });
+          const isTalking = voices.some((vs) => vs.speakerSteamId === p.steamId && tick >= vs.startTick && tick <= vs.endTick);
+          const isBlind = p.isAlive && blinds.some((b) => b.victimSteamId === p.steamId && tick >= b.startTick && tick <= b.endTick);
+          const isFol = followedSteamId === p.steamId;
+
+          ctx.fillStyle = isBlind ? 'rgba(248,250,252,0.92)' : p.isAlive ? 'rgba(15,23,42,0.86)' : 'rgba(15,23,42,0.48)';
+          ctx.strokeStyle = isTalking ? '#22c55e' : isFol ? '#facc15' : 'rgba(51,65,85,0.75)';
+          ctx.lineWidth = isTalking || isFol ? 1.8 : 1;
+          roundRect(ctx, rx, ry, cw, ch, 5);
+          ctx.fill();
+          ctx.stroke();
+
+          if (p.isAlive && !isBlind) {
+            ctx.fillStyle = accent;
+            ctx.fillRect(rx + 1, ry + ch - 3, (cw - 2) * (p.health / 100), 2);
+          }
+
+          ctx.font = 'bold 11px sans-serif';
+          ctx.fillStyle = isBlind ? '#0f172a' : p.isAlive ? '#ffffff' : '#94a3b8';
+          ctx.textAlign = 'left';
+          const nm = p.name.length > 13 ? p.name.slice(0, 13) : p.name;
+          ctx.fillText(isTalking ? `🔊 ${nm}` : nm, rx + 7, ry + 13);
+          ctx.textAlign = 'right';
+          ctx.fillText(!p.isAlive ? 'DEAD' : isBlind ? '☀ BLIND' : `${p.health} HP`, rx + cw - 7, ry + 13);
+
+          if (p.isAlive) {
+            ctx.font = 'bold 10px monospace';
+            ctx.fillStyle = isBlind ? '#334155' : '#cbd5e1';
+            ctx.textAlign = 'left';
+            ctx.fillText(shortWeaponTag(p.activeWeapon), rx + 7, ry + 26);
+
+            // UtilityFlags: Smoke=1, Flash=2, Flash2=4, Molotov=8, HeGrenade=16, DefuseKit=32, HasC4=64
+            const badges: { tag: string; bg: string; fg: string }[] = [];
+            if (p.utilityMask & 64) badges.push({ tag: 'C4', bg: '#dc2626', fg: '#ffffff' });
+            if (p.utilityMask & 32) badges.push({ tag: 'K', bg: '#0ea5e9', fg: '#ffffff' });
+            if (p.utilityMask & 1) badges.push({ tag: 'S', bg: '#94a3b8', fg: '#0f172a' });
+            if (p.utilityMask & 2) badges.push({ tag: 'F', bg: '#e0f2fe', fg: '#0f172a' });
+            if (p.utilityMask & 4) badges.push({ tag: 'F', bg: '#e0f2fe', fg: '#0f172a' });
+            if (p.utilityMask & 8) badges.push({ tag: 'M', bg: '#f97316', fg: '#ffffff' });
+            if (p.utilityMask & 16) badges.push({ tag: 'H', bg: '#ef4444', fg: '#ffffff' });
+
+            ctx.font = 'bold 9px sans-serif';
+            ctx.textAlign = 'center';
+            let bx = rx + cw - 6;
+            for (let bIdx = badges.length - 1; bIdx >= 0; bIdx--) {
+              const b = badges[bIdx];
+              const bw = Math.max(13, ctx.measureText(b.tag).width + 6);
+              bx -= bw;
+              ctx.fillStyle = b.bg;
+              roundRect(ctx, bx, ry + 17, bw, 12, 3);
+              ctx.fill();
+              ctx.fillStyle = b.fg;
+              ctx.fillText(b.tag, bx + bw / 2, ry + 26);
+              bx -= 3;
+            }
+          }
+        });
+      };
+
+      drawRoster(interpolatedPlayers.filter((p) => p.side === 3).slice(0, 5), true, '#38bdf8');
+      drawRoster(interpolatedPlayers.filter((p) => p.side === 2).slice(0, 5), false, '#f59e0b');
+      hudCardHitboxesRef.current = hitboxes;
+    }
+  }, [mapMeta, interpolatedPlayers, layers, roundData, tick, utilities, events, selectedEvent, blinds, voices, voiceSideFilter, mutedSpeakers, strokes, followedSteamId, chats]);
+
+  useEffect(() => {
+    drawCanvas();
+  }, [drawCanvas, zoom, theater]);
+
+  // Pointer helpers
+  const screenToRadar = (clientX: number, clientY: number): [number, number] => {
+    const rect = canvasRef.current!.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    const v = viewRef.current;
+    return [(x - v.offX) / Math.max(v.scale, 0.001), (y - v.offY) / Math.max(v.scale, 0.001)];
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = canvasRef.current!.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+
+    // Right or Middle click: ALWAYS Pan (Double-Right-Click resets zoom/pan)
+    if (e.button === 2 || e.button === 1) {
+      e.preventDefault();
+      if (e.button === 2) {
+        const now = Date.now();
+        if (now - panStateRef.current.lastRightClickMs < 320) {
+          panStateRef.current.lastRightClickMs = 0;
+          resetView();
+          return;
+        }
+        panStateRef.current.lastRightClickMs = now;
+      }
+      panStateRef.current.active = true;
+      panStateRef.current.lastX = e.clientX;
+      panStateRef.current.lastY = e.clientY;
+      setFollowedSteamId(null);
+      setFollowedName('');
+      canvasRef.current!.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    if (e.button !== 0) return;
+
+    // Check if user clicked a 5v5 HUD roster card -> toggle Follow!
+    for (const hb of hudCardHitboxesRef.current) {
+      if (sx >= hb.x && sx <= hb.x + hb.w && sy >= hb.y && sy <= hb.y + hb.h) {
+        if (followedSteamId === hb.steamId) {
+          setFollowedSteamId(null);
+          setFollowedName('');
+        } else {
+          setFollowedSteamId(hb.steamId);
+          setFollowedName(hb.name);
+          if (viewRef.current.zoom < 1.5) {
+            viewRef.current.zoom = 1.8;
+            setZoom(1.8);
+          }
+        }
+        return;
+      }
+    }
+
+    const rPt = screenToRadar(e.clientX, e.clientY);
+
+    // Ctrl + Left-Click on player dot -> Follow
+    if (e.ctrlKey && mapMeta) {
+      let best: ReplayPlayerState | null = null;
+      let bestD2 = 28 * 28;
+      for (const p of interpolatedPlayers) {
+        if (!p.isAlive) continue;
+        const [px, py] = worldToRadar(mapMeta, p.posX, p.posY, 1024);
+        const d2 = (px - rPt[0]) ** 2 + (py - rPt[1]) ** 2;
+        if (d2 < bestD2) { bestD2 = d2; best = p; }
+      }
+      if (best) {
+        setFollowedSteamId(best.steamId);
+        setFollowedName(best.name);
+        if (viewRef.current.zoom < 1.5) {
+          viewRef.current.zoom = 1.8;
+          setZoom(1.8);
+        }
+      }
+      return;
+    }
+
+    // Left-Click ALWAYS Draws/Erases!
+    if (drawTool === 'eraser') {
+      setStrokes((prev) => {
+        const idx = [...prev].reverse().findIndex((st) =>
+          st.points.some((pt) => (pt[0] - rPt[0]) ** 2 + (pt[1] - rPt[1]) ** 2 <= 22 * 22)
+        );
+        if (idx < 0) return prev;
+        const realIdx = prev.length - 1 - idx;
+        return prev.filter((_, i) => i !== realIdx);
+      });
+      return;
+    }
+
+    setRedoStack([]);
+    activeStrokeRef.current = {
+      tool: drawTool,
+      color: brushColor,
+      width: brushWidth,
+      dashed: brushDashed,
+      points: [rPt, rPt]
+    };
+    canvasRef.current!.setPointerCapture(e.pointerId);
+    drawCanvas();
+  };
+
+  const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (panStateRef.current.active) {
+      viewRef.current.panX += e.clientX - panStateRef.current.lastX;
+      viewRef.current.panY += e.clientY - panStateRef.current.lastY;
+      panStateRef.current.lastX = e.clientX;
+      panStateRef.current.lastY = e.clientY;
+      drawCanvas();
+      return;
+    }
+
+    if (activeStrokeRef.current) {
+      const rPt = screenToRadar(e.clientX, e.clientY);
+      const st = activeStrokeRef.current;
+      if (st.tool === 'brush') {
+        const last = st.points[st.points.length - 1];
+        if ((rPt[0] - last[0]) ** 2 + (rPt[1] - last[1]) ** 2 >= 9) st.points.push(rPt);
+      } else {
+        st.points[st.points.length - 1] = rPt;
+      }
+      drawCanvas();
+    }
+  };
+
+  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (panStateRef.current.active) {
+      panStateRef.current.active = false;
+      canvasRef.current?.releasePointerCapture(e.pointerId);
+    }
+    if (activeStrokeRef.current) {
+      const finished = activeStrokeRef.current;
+      activeStrokeRef.current = null;
+      setStrokes((prev) => [...prev, finished]);
+      canvasRef.current?.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  const onWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const rect = canvasRef.current!.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const before = screenToRadar(e.clientX, e.clientY);
+    const v = viewRef.current;
+    const nextZoom = Math.max(1, Math.min(4, v.zoom * (e.deltaY < 0 ? 1.18 : 0.85)));
+
+    if (nextZoom <= 1.02) {
+      v.zoom = 1;
+      v.panX = 0;
+      v.panY = 0;
+    } else {
+      const rb = radarBoundsRef.current;
+      const baseScale = Math.min((v.w - 24) / Math.max(rb.width, 1), (v.h - 24) / Math.max(rb.height, 1));
+      const newScale = baseScale * nextZoom;
+      v.panX = mx - (v.w / 2 - rb.midX * newScale + before[0] * newScale);
+      v.panY = my - (v.h / 2 - rb.midY * newScale + before[1] * newScale);
+      v.zoom = nextZoom;
+    }
+    setZoom(v.zoom);
+    drawCanvas();
+  };
+
+  const saveSnapshot = () => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const a = document.createElement('a');
+    a.href = c.toDataURL('image/png');
+    a.download = `${mapMeta?.mapName ?? 'replay'}_R${currentRound ?? 1}.png`;
+    a.click();
+    showToast('📷 Snapshot PNG downloaded');
+  };
+
+  const handleSaveStrat = async () => {
+    if (!mapMeta || !stratName.trim() || strokes.length === 0) return;
+    await api.saveStrat(mapMeta.mapName, stratName.trim(), 'Both', JSON.stringify(strokes));
+    const list = await api.strats(mapMeta.mapName);
+    setStrats(list);
+    setStratName('');
+    showToast(`Saved strat "${stratName.trim()}"`);
+  };
+
+  const toggleMuteSpeaker = (sid: string) => {
+    setMutedSpeakers((prev) => {
+      const next = new Set(prev);
+      if (next.has(sid)) next.delete(sid); else next.add(sid);
+      return next;
+    });
+  };
+
+  const filteredEvents = useMemo(() => {
+    if (eventFilter === 'kills') return events.filter((e) => e.eventType === 'Kill');
+    if (eventFilter === 'duels') return events.filter((e) => e.eventType === 'Engagement');
+    if (eventFilter === 'utility') return events.filter((e) => e.eventType === 'Utility');
+    return events;
+  }, [events, eventFilter]);
+
+  const filteredVoices = useMemo(() => {
+    return voices.filter((v) =>
+      voiceSideFilter === 'all' || (voiceSideFilter === 'ct' && v.side === 3) || (voiceSideFilter === 't' && v.side === 2)
+    );
+  }, [voices, voiceSideFilter]);
+
+  const activeSpeakingNow = useMemo(
+    () =>
+      filteredVoices.filter(
+        (v) => !mutedSpeakers.has(v.speakerSteamId) && tick >= v.startTick && tick <= v.endTick
+      ),
+    [filteredVoices, mutedSpeakers, tick]
+  );
+
+  const roundBookmarks = useMemo(
+    () => bookmarks.filter((b) => b.round === currentRound),
+    [bookmarks, currentRound]
+  );
+
+  const elapsedSec = roundData ? Math.max(0, (tick - roundData.startTick) / 64) : 0;
+  const totalSec = roundData ? Math.max(0, (roundData.endTick - roundData.startTick) / 64) : 0;
+
+  return (
+    <div className="flex h-full flex-col gap-2 bg-slate-950 p-3">
+      {/* ==================== TOP BAR: MATCH + CLICKABLE CT/T ROUND STRIP ==================== */}
+      <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2">
+        <select
+          value={matchId}
+          onChange={(e) => setMatchId(Number(e.target.value))}
+          className="w-60 shrink-0 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
+        >
+          {matches.map((m) => (
+            <option key={m.id} value={m.id}>{m.dropdownLabel}</option>
+          ))}
+        </select>
+
+        {/* Round Strip */}
+        <div className="flex flex-1 items-center gap-1 overflow-x-auto py-0.5">
+          {rounds.map((r, i) => {
+            const win = winners[String(r)] ?? 0;
+            const active = i === roundIdx;
+            return (
+              <div key={r} className="flex items-center gap-1">
+                {r === 13 && i > 0 && <div className="mx-1 h-5 w-0.5 rounded bg-slate-600" />}
+                <button
+                  onClick={() => setRoundIdx(i)}
+                  title={`Round ${r}${win === 3 ? ' (CT Win)' : win === 2 ? ' (T Win)' : ''}`}
+                  className={`h-7 min-w-7 rounded-md border px-1.5 text-xs font-semibold transition ${
+                    active
+                      ? win === 3
+                        ? 'border-white bg-sky-500 text-white'
+                        : win === 2
+                          ? 'border-white bg-amber-500 text-slate-950'
+                          : 'border-white bg-slate-600 text-white'
+                      : win === 3
+                        ? 'border-sky-500/40 bg-sky-500/20 text-sky-200 hover:bg-sky-500/35'
+                        : win === 2
+                          ? 'border-amber-500/40 bg-amber-500/20 text-amber-200 hover:bg-amber-500/35'
+                          : 'border-slate-700 bg-slate-800/80 text-slate-300'
+                  }`}
+                >
+                  {r}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            onClick={() => setTheater((t) => !t)}
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+              theater ? 'border-sky-500 bg-sky-500/20 text-sky-300' : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+            }`}
+            title="Toggle Theater Mode (H)"
+          >
+            {theater ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            Theater
+          </button>
+          <button
+            onClick={() => setShowHelp((h) => !h)}
+            className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+            title="Keyboard & Mouse Shortcuts (?)"
+          >
+            <HelpCircle className="h-3.5 w-3.5" /> Keys
+          </button>
+        </div>
+      </div>
+
+      {/* ==================== MAIN STAGE: 2D CANVAS + RIGHT INSPECTOR ==================== */}
+      <div className="flex min-h-0 flex-1 gap-3">
+        {/* 2D Canvas Stage */}
+        <div
+          ref={containerRef}
+          className="relative min-w-0 flex-1 overflow-hidden rounded-xl border border-slate-800 bg-[#090e1a]"
+        >
+          <canvas
+            ref={canvasRef}
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onWheel={onWheel}
+            className="h-full w-full cursor-crosshair select-none"
+          />
+
+          {/* Floating Glassmorphic Telestrator Dock (Top-Left) */}
+          <div className="absolute left-3 top-3 flex flex-col gap-1.5 rounded-xl border border-slate-700/70 bg-slate-900/85 p-2 backdrop-blur-md">
+            <div className="flex items-center gap-1">
+              <ToolBtn active={drawTool === 'brush'} onClick={() => setDrawTool('brush')} title="Brush (1)"><PenTool className="h-3.5 w-3.5" /></ToolBtn>
+              <ToolBtn active={drawTool === 'arrow'} onClick={() => setDrawTool('arrow')} title="Arrow + Ruler (2)"><MoveUpRight className="h-3.5 w-3.5" /></ToolBtn>
+              <ToolBtn active={drawTool === 'line'} onClick={() => setDrawTool('line')} title="Line + Ruler (3)"><Minus className="h-3.5 w-3.5" /></ToolBtn>
+              <ToolBtn active={drawTool === 'circle'} onClick={() => setDrawTool('circle')} title="Circle / Zone (4)"><CircleIcon className="h-3.5 w-3.5" /></ToolBtn>
+              <ToolBtn active={drawTool === 'eraser'} onClick={() => setDrawTool('eraser')} title="Eraser (5)"><Eraser className="h-3.5 w-3.5" /></ToolBtn>
+
+              <div className="mx-1 h-4 w-px bg-slate-700" />
+
+              <ToolBtn onClick={undoStroke} title="Undo (Z)"><Undo2 className="h-3.5 w-3.5" /></ToolBtn>
+              <ToolBtn onClick={redoStroke} title="Redo (Y)"><Redo2 className="h-3.5 w-3.5" /></ToolBtn>
+              <button
+                onClick={clearStrokes}
+                title="Clear all drawings (X / Delete)"
+                className="flex items-center gap-1 rounded-md border border-red-500/50 bg-red-500/20 px-2 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-500/35"
+              >
+                <Trash2 className="h-3 w-3" /> Clear
+              </button>
+              <ToolBtn onClick={saveSnapshot} title="Download Snapshot PNG"><Camera className="h-3.5 w-3.5" /></ToolBtn>
+              <ToolBtn active={showStratsMenu} onClick={() => setShowStratsMenu((s) => !s)} title="Saved Strats for this Map"><FolderOpen className="h-3.5 w-3.5" /></ToolBtn>
+              <ToolBtn onClick={() => addQuickBookmark()} title="Bookmark this Tick (B)"><Bookmark className="h-3.5 w-3.5" /></ToolBtn>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {COLORS.map((c) => (
+                <button
+                  key={c}
+                  onClick={() => setBrushColor(c)}
+                  style={{ backgroundColor: c }}
+                  className={`h-4 w-4 rounded-full border-2 transition ${brushColor === c ? 'scale-110 border-white' : 'border-transparent'}`}
+                />
+              ))}
+              <div className="mx-1 h-3.5 w-px bg-slate-700" />
+              {[2.5, 4.5, 7.5].map((w, idx) => (
+                <button
+                  key={w}
+                  onClick={() => setBrushWidth(w)}
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${brushWidth === w ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
+                >
+                  {['S', 'M', 'L'][idx]}
+                </button>
+              ))}
+              <button
+                onClick={() => setBrushDashed((d) => !d)}
+                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${brushDashed ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
+              >
+                ---
+              </button>
+            </div>
+          </div>
+
+          {/* Saved Strats Popover */}
+          {showStratsMenu && mapMeta && (
+            <div className="absolute left-3 top-24 z-20 w-72 rounded-xl border border-slate-700 bg-slate-900/95 p-3 shadow-2xl backdrop-blur">
+              <div className="mb-2 flex items-center justify-between text-xs font-semibold text-white">
+                <span>Saved Strats ({mapMeta.displayName})</span>
+                <button onClick={() => setShowStratsMenu(false)} className="text-slate-400 hover:text-white">✕</button>
+              </div>
+              <div className="mb-2 flex gap-1.5">
+                <input
+                  value={stratName}
+                  onChange={(e) => setStratName(e.target.value)}
+                  placeholder="Name current drawing..."
+                  className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                />
+                <button
+                  onClick={handleSaveStrat}
+                  disabled={!stratName.trim() || strokes.length === 0}
+                  className="rounded bg-sky-500 px-2.5 py-1 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                >
+                  Save
+                </button>
+              </div>
+              <div className="max-h-40 space-y-1 overflow-y-auto text-xs">
+                {strats.map((st) => (
+                  <div key={st.id} className="flex items-center justify-between rounded bg-slate-950/80 px-2 py-1.5">
+                    <button
+                      onClick={() => {
+                        try { setStrokes(JSON.parse(st.strokesJson)); showToast(`Loaded strat "${st.name}"`); } catch {}
+                      }}
+                      className="truncate text-left font-medium text-sky-300 hover:underline"
+                    >
+                      {st.name}
+                    </button>
+                    <button
+                      onClick={async () => {
+                        await api.deleteStrat(st.id);
+                        setStrats((prev) => prev.filter((x) => x.id !== st.id));
+                      }}
+                      className="text-slate-500 hover:text-red-400"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+                {strats.length === 0 && <div className="text-[11px] text-slate-500">Draw on the radar, then save a strat here!</div>}
+              </div>
+            </div>
+          )}
+
+          {/* Following Player Pill */}
+          {followedSteamId && (
+            <div className="absolute left-3 top-24 flex items-center gap-2 rounded-full border border-sky-500/60 bg-slate-900/90 px-3 py-1 text-xs font-semibold text-sky-300">
+              Following: {followedName}
+              <button onClick={() => { setFollowedSteamId(null); setFollowedName(''); }} className="text-slate-400 hover:text-white">✕</button>
+            </div>
+          )}
+
+          {/* Toast Notification */}
+          {toast && (
+            <div className="absolute left-1/2 top-14 -translate-x-1/2 rounded-full border border-emerald-500/60 bg-emerald-950/90 px-4 py-1 text-xs font-semibold text-emerald-200 shadow-lg">
+              {toast}
+            </div>
+          )}
+
+          {/* Shortcuts Overlay */}
+          {showHelp && (
+            <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm">
+              <div className="w-full max-w-md rounded-2xl border border-sky-500/50 bg-slate-900 p-5 text-xs shadow-2xl">
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="text-sm font-bold text-white">Replay Controls &amp; Shortcuts</span>
+                  <button onClick={() => setShowHelp(false)} className="text-slate-400 hover:text-white">✕</button>
+                </div>
+                <pre className="whitespace-pre-wrap font-mono leading-relaxed text-slate-200">{`MOUSE
+  Left-Click Drag      Draw with active tool
+  Right-Click Drag     Pan radar (always)
+  Scroll Wheel         Zoom toward cursor
+  Double Right-Click   Reset zoom & pan
+  Click HUD Card       Follow / inspect player
+
+PLAYBACK & SEEKING
+  Space                Play / Pause (always)
+  ← / →  (or J / L)    Seek -3s / +3s  (Shift ±10s)
+  , / .                Step -1 / +1 frame
+  [ / ]  (or P / N)    Prev / Next Round
+  K / Shift + K        Next / Prev Kill
+  - / +                Speed Down / Up
+
+DRAWING & TOOLS
+  1 - 5                Brush / Arrow / Line / Circle / Eraser
+  Z / Y                Undo / Redo
+  X  or  Delete        Clear all drawings
+  B / R / M / H / ?    Bookmark / Reset / Mute / Theater / Help`}</pre>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Right Side Panel: Events / Chat / Voice / Bookmarks */}
+        {!theater && (
+          <div className="flex w-96 shrink-0 flex-col gap-2.5">
+            <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-slate-800 bg-slate-900/70 p-3">
+              {/* Tabs */}
+              <div className="mb-2.5 flex items-center gap-1">
+                {([
+                  ['events', `Events (${events.length})`],
+                  ['chat', `Chat (${chats.length})`],
+                  ['voice', `Voice (${voices.length})`],
+                  ['bookmarks', `★ (${bookmarks.length})`]
+                ] as [RightTab, string][]).map(([id, label]) => (
+                  <button
+                    key={id}
+                    onClick={() => setRightTab(id)}
+                    className={`rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold transition ${
+                      rightTab === id ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Tab 1: Events */}
+              {rightTab === 'events' && (
+                <>
+                  <select
+                    value={eventFilter}
+                    onChange={(e) => setEventFilter(e.target.value)}
+                    className="mb-2 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200"
+                  >
+                    <option value="all">All Events</option>
+                    <option value="kills">Kills Only</option>
+                    <option value="duels">Engagements</option>
+                    <option value="utility">Utility</option>
+                  </select>
+                  <div className="flex-1 space-y-1 overflow-y-auto pr-1 text-xs">
+                    {filteredEvents.map((ev) => {
+                      const sec = roundData ? Math.max(0, (ev.tick - roundData.startTick) / 64) : 0;
+                      return (
+                        <button
+                          key={ev.id}
+                          onClick={() => { setSelectedEvent(ev); setIsPlaying(false); seekTo(ev.tick); }}
+                          className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition ${
+                            selectedEvent?.id === ev.id ? 'bg-sky-500/20 ring-1 ring-sky-500/50' : 'hover:bg-slate-800/70'
+                          }`}
+                        >
+                          <span className="shrink-0 font-mono text-[11px] text-slate-400">
+                            {Math.floor(sec / 60)}:{String(Math.floor(sec % 60)).padStart(2, '0')}
+                          </span>
+                          <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            ev.eventType === 'Kill' ? 'bg-red-500/20 text-red-300' :
+                            ev.eventType === 'Utility' ? 'bg-violet-500/20 text-violet-300' :
+                            ev.eventType === 'Engagement' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-700 text-slate-300'
+                          }`}>
+                            {ev.eventType === 'Kill' ? 'KILL' : ev.eventType === 'Utility' ? 'UTIL' : ev.eventType === 'Engagement' ? 'DUEL' : 'RND'}
+                          </span>
+                          <span className="text-slate-200">{ev.summary}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              {/* Tab 2: In-Game Chat */}
+              {rightTab === 'chat' && (
+                <div className="flex-1 space-y-1.5 overflow-y-auto pr-1 text-xs">
+                  {chats.map((c) => {
+                    const sec = roundData ? Math.max(0, (c.tick - roundData.startTick) / 64) : 0;
+                    return (
+                      <button
+                        key={c.id}
+                        onClick={() => { setIsPlaying(false); seekTo(c.tick); }}
+                        className="flex w-full items-start gap-2 rounded-lg bg-slate-950/60 px-2.5 py-2 text-left hover:bg-slate-800/80"
+                      >
+                        <span className="font-mono text-[11px] text-slate-500">
+                          {Math.floor(sec / 60)}:{String(Math.floor(sec % 60)).padStart(2, '0')}
+                        </span>
+                        <div>
+                          <span className="mr-1.5 rounded bg-slate-800 px-1 py-0.5 text-[10px] font-bold text-slate-400">
+                            {c.isTeamChat ? 'TEAM' : 'ALL'}
+                          </span>
+                          <span className={`font-semibold ${c.side === 3 ? 'text-sky-400' : 'text-amber-400'}`}>
+                            {c.senderName}:
+                          </span>{' '}
+                          <span className="text-slate-200">{c.message}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {chats.length === 0 && <div className="py-6 text-center text-slate-500">No text chat in this round.</div>}
+                </div>
+              )}
+
+              {/* Tab 3: Voice Chat Comms (Team Filter + Per-Player Mute + Save .wav + Export Round Mix) */}
+              {rightTab === 'voice' && (
+                <div className="flex min-h-0 flex-1 flex-col gap-2">
+                  {/* Team Filter + Volume + Export Mix */}
+                  <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-400">Listen to:</span>
+                      <div className="flex rounded-md bg-slate-900 p-0.5 text-[11px] font-semibold">
+                        {(['all', 'ct', 't'] as VoiceSideFilter[]).map((f) => (
+                          <button
+                            key={f}
+                            onClick={() => setVoiceSideFilter(f)}
+                            className={`rounded px-2.5 py-0.5 uppercase transition ${
+                              voiceSideFilter === f
+                                ? f === 'ct' ? 'bg-sky-500 text-slate-950' : f === 't' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-500 text-slate-950'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {f === 'all' ? 'All' : f === 'ct' ? 'CT Only' : 'T Only'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={voiceVolume}
+                        onChange={(e) => setVoiceVolume(Number(e.target.value))}
+                        className="flex-1 accent-emerald-500"
+                      />
+                      <span className="w-8 text-right font-mono text-slate-300">{Math.round(voiceVolume * 100)}%</span>
+                    </div>
+
+                    {voices.some((v) => v.hasAudio) && matchId > 0 && currentRound && (
+                      <button
+                        onClick={async () => {
+                          try {
+                            await api.downloadRoundVoiceMix(
+                              matchId,
+                              currentRound,
+                              voices,
+                              voiceSideFilter,
+                              Array.from(mutedSpeakers)
+                            );
+                            showToast(`Exported Round ${currentRound} voice mix (.wav)`);
+                          } catch (e: any) {
+                            showToast(e?.message || 'Could not mix round voice clips');
+                          }
+                        }}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 py-1.5 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Export Round Comms ({voiceSideFilter.toUpperCase()} .wav)
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Voice Segment List */}
+                  <div className="flex-1 space-y-1.5 overflow-y-auto pr-1 text-xs">
+                    {filteredVoices.map((v) => {
+                      const sec = roundData ? Math.max(0, (v.startTick - roundData.startTick) / 64) : 0;
+                      const isMuted = mutedSpeakers.has(v.speakerSteamId);
+                      return (
+                        <div
+                          key={v.id}
+                          className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 ${
+                            isMuted ? 'border-slate-800/60 bg-slate-950/30 opacity-50' : 'border-slate-800 bg-slate-950/70'
+                          }`}
+                        >
+                          <button
+                            onClick={() => { seekTo(v.startTick); playVoiceSegment(v, true); }}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          >
+                            <span className="font-mono text-[11px] text-slate-500">
+                              {Math.floor(sec / 60)}:{String(Math.floor(sec % 60)).padStart(2, '0')}
+                            </span>
+                            <div className="min-w-0">
+                              <div className={`truncate font-semibold ${v.side === 3 ? 'text-sky-400' : 'text-amber-400'}`}>
+                                {v.speakerName}
+                              </div>
+                              <div className="text-[10.5px] text-slate-400">
+                                {v.durationSec.toFixed(1)}s {v.hasAudio ? '• Audio Ready' : '• Indicator Only'}
+                              </div>
+                            </div>
+                          </button>
+
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              onClick={() => toggleMuteSpeaker(v.speakerSteamId)}
+                              title={isMuted ? `Unmute ${v.speakerName}` : `Mute ${v.speakerName}`}
+                              className={`rounded p-1.5 ${isMuted ? 'bg-red-500/20 text-red-400' : 'bg-slate-800 text-slate-300 hover:text-white'}`}
+                            >
+                              {isMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                            </button>
+                            {v.hasAudio ? (
+                              <button
+                                onClick={() => api.downloadVoiceClip(v)}
+                                title="Save this voice clip as .wav"
+                                className="flex items-center gap-1 rounded bg-sky-500/20 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/35"
+                              >
+                                <Save className="h-3 w-3" /> Save
+                              </button>
+                            ) : (
+                              <span
+                                title="Embedded voice audio is available in Faceit & community server .dem files"
+                                className="rounded bg-slate-800/80 px-2 py-1 text-[10px] text-slate-500"
+                              >
+                                No WAV
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {filteredVoices.length === 0 && (
+                      <div className="py-6 text-center text-slate-500">No voice clips for this team filter in Round {currentRound}.</div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 4: VOD Bookmarks */}
+              {rightTab === 'bookmarks' && (
+                <div className="flex min-h-0 flex-1 flex-col gap-2">
+                  <div className="flex gap-1.5">
+                    <input
+                      value={bookmarkNote}
+                      onChange={(e) => setBookmarkNote(e.target.value)}
+                      placeholder="Note for current tick (or press B)..."
+                      className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                    />
+                    <button
+                      onClick={() => addQuickBookmark(bookmarkNote)}
+                      className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                    >
+                      ★ Add
+                    </button>
+                  </div>
+                  <div className="flex-1 space-y-1.5 overflow-y-auto pr-1 text-xs">
+                    {bookmarks.map((bm) => (
+                      <div key={bm.id} className="flex items-center justify-between rounded-lg bg-slate-950/70 px-2.5 py-2">
+                        <button
+                          onClick={() => {
+                            const rIdx = rounds.indexOf(bm.round);
+                            if (rIdx >= 0 && rIdx !== roundIdx) setRoundIdx(rIdx);
+                            setTimeout(() => seekTo(bm.tick), 120);
+                          }}
+                          className="text-left"
+                        >
+                          <div className="font-semibold text-amber-300">Round {bm.round} • Tick {bm.tick}</div>
+                          <div className="text-slate-300">{bm.note}</div>
+                        </button>
+                        <button
+                          onClick={async () => {
+                            await api.deleteBookmark(bm.id);
+                            setBookmarks((prev) => prev.filter((x) => x.id !== bm.id));
+                          }}
+                          className="text-slate-500 hover:text-red-400"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                    {bookmarks.length === 0 && <div className="py-6 text-center text-slate-500">Press B anytime to bookmark a moment!</div>}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Compact Event Inspector */}
+            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-400">Inspector</span>
+                <span className="font-mono text-[11px] text-sky-400">
+                  {selectedEvent ? `R${selectedEvent.round} • Tick ${selectedEvent.tick}` : `Tick ${Math.round(tick)}`}
+                </span>
+              </div>
+              <div className="mt-1 font-semibold text-white">
+                {selectedEvent ? selectedEvent.summary : 'Select an event, chat, or voice clip above'}
+              </div>
+              {selectedEvent && (
+                <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-400">
+                  {selectedEvent.weapon && <div>Weapon: <span className="text-slate-200">{shortWeaponTag(selectedEvent.weapon)}</span></div>}
+                  {selectedEvent.eventType === 'Engagement' && (
+                    <>
+                      <div>1st Shot Speed: <span className={selectedEvent.isAbove34Pct ? 'text-orange-400' : 'text-emerald-400'}>{(selectedEvent.speedRatio * 100).toFixed(1)}% ({selectedEvent.isAbove34Pct ? 'Moving' : 'Counter-Strafed'})</span></div>
+                      <div>Flick Overshoot: <span className="text-sky-300">{selectedEvent.overshootDeg >= 0 ? '+' : ''}{selectedEvent.overshootDeg.toFixed(2)}°</span></div>
+                    </>
+                  )}
+                  {(selectedEvent.posX !== 0 || selectedEvent.posY !== 0) && (selectedEvent.targetX !== 0 || selectedEvent.targetY !== 0) && (
+                    <div>Distance: <span className="text-slate-200">{Math.round(Math.hypot(selectedEvent.targetX - selectedEvent.posX, selectedEvent.targetY - selectedEvent.posY))}u ({(Math.hypot(selectedEvent.targetX - selectedEvent.posX, selectedEvent.targetY - selectedEvent.posY) * 0.0254).toFixed(1)}m)</span></div>
+                  )}
+                </div>
+              )}
+              <button
+                onClick={() => {
+                  const target = Math.max(0, Math.round((selectedEvent?.tick ?? tick) - 320));
+                  navigator.clipboard.writeText(`demo_gototick ${target}`);
+                  showToast(`Copied: demo_gototick ${target}`);
+                }}
+                className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-800 py-1.5 text-[11.5px] font-medium text-slate-200 hover:bg-slate-700"
+              >
+                Copy CS2 Console Command (demo_gototick)
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ==================== BOTTOM BROADCAST MEDIA TRANSPORT BAR ==================== */}
+      <div className="relative rounded-xl border border-slate-800 bg-slate-900/80 px-3.5 py-2">
+        {/* Live Active Speaker Pill */}
+        {activeSpeakingNow.length > 0 && (
+          <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-300 ring-1 ring-emerald-500/30">
+              <Volume2 className="h-3 w-3 animate-pulse" />
+              Speaking:
+            </span>
+            {activeSpeakingNow.map((v) => (
+              <span
+                key={v.id}
+                className={`rounded-full px-2 py-0.5 font-medium ${
+                  v.side === 3 ? 'bg-sky-500/15 text-sky-300' : 'bg-amber-500/15 text-amber-300'
+                }`}
+              >
+                {v.speakerName}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Scrubber + Clickable Event, Bookmark & Voice Markers */}
+        <div className="relative mb-1">
+          {roundData && (
+            <div className="relative mb-1 h-4 w-full overflow-hidden rounded bg-slate-950/90">
+              {events.map((ev) => {
+                if (ev.eventType === 'RoundStart' || ev.eventType === 'RoundEnd') return null;
+                const pct = Math.max(0, Math.min(100, ((ev.tick - roundData.startTick) / Math.max(1, roundData.endTick - roundData.startTick)) * 100));
+                const isKill = ev.eventType === 'Kill';
+                const isBomb = ev.eventType === 'BombPlant' || ev.eventType === 'BombDefuse';
+                const col = isBomb ? 'bg-amber-400 w-1.5 z-20' : isKill ? 'bg-red-500 w-1 z-10' : ev.eventType === 'Utility' ? 'bg-violet-400/75 w-0.5' : 'bg-sky-400/50 w-0.5';
+                return (
+                  <button
+                    key={ev.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedEvent(ev);
+                      seekTo(Math.max(roundData.startTick, ev.tick - 64));
+                    }}
+                    style={{ left: `${pct}%` }}
+                    title={`${ev.summary} (click to jump)`}
+                    className={`absolute top-0 h-full -translate-x-1/2 cursor-pointer transition hover:scale-y-110 hover:brightness-125 ${col}`}
+                  />
+                );
+              })}
+              {roundBookmarks.map((bm) => {
+                const pct = Math.max(0, Math.min(100, ((bm.tick - roundData.startTick) / Math.max(1, roundData.endTick - roundData.startTick)) * 100));
+                return (
+                  <button
+                    key={`bm_${bm.id}`}
+                    type="button"
+                    onClick={() => seekTo(bm.tick)}
+                    style={{ left: `${pct}%` }}
+                    title={`★ ${bm.note}`}
+                    className="absolute top-0 z-30 -translate-x-1/2 text-[10px] leading-4 text-amber-300 drop-shadow hover:scale-125"
+                  >
+                    ★
+                  </button>
+                );
+              })}
+              {filteredVoices.map((v) => {
+                const left = ((v.startTick - roundData.startTick) / Math.max(1, roundData.endTick - roundData.startTick)) * 100;
+                const width = Math.max(0.5, ((v.endTick - v.startTick) / Math.max(1, roundData.endTick - roundData.startTick)) * 100);
+                return <div key={v.id} style={{ left: `${left}%`, width: `${width}%` }} className="pointer-events-none absolute bottom-0 h-1 bg-emerald-400/80" />;
+              })}
+            </div>
+          )}
+          <input
+            type="range"
+            min={roundData?.startTick ?? 0}
+            max={roundData?.endTick ?? 100}
+            value={tick}
+            onChange={(e) => seekTo(Number(e.target.value))}
+            className="w-full cursor-pointer accent-sky-500"
+          />
+        </div>
+
+        {/* Transport Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <button onClick={() => setRoundIdx((i) => Math.max(0, i - 1))} className="rounded-lg bg-slate-800 p-1.5 hover:bg-slate-700" title="Prev Round ([)"><SkipBack className="h-3.5 w-3.5" /></button>
+            <button onClick={() => seekTo(tick - 192)} className="rounded-lg bg-slate-800 px-2 py-1 text-xs font-medium hover:bg-slate-700" title="-3s (←)">-3s</button>
+            <button
+              onClick={() => setIsPlaying((p) => !p)}
+              className="flex w-20 items-center justify-center gap-1 rounded-lg bg-sky-500 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-400"
+              title="Play / Pause (Space)"
+            >
+              {isPlaying ? <><Pause className="h-3.5 w-3.5" /> Pause</> : <><Play className="h-3.5 w-3.5" /> Play</>}
+            </button>
+            <button onClick={() => seekTo(tick + 192)} className="rounded-lg bg-slate-800 px-2 py-1 text-xs font-medium hover:bg-slate-700" title="+3s (→)">+3s</button>
+            <button onClick={() => setRoundIdx((i) => Math.min(rounds.length - 1, i + 1))} className="rounded-lg bg-slate-800 p-1.5 hover:bg-slate-700" title="Next Round (])"><SkipForward className="h-3.5 w-3.5" /></button>
+            <button onClick={() => jumpToKill(true)} className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-slate-700" title="Next Kill (K)">
+              <Zap className="h-3.5 w-3.5" /> Next Kill
+            </button>
+            <span className="ml-2 font-mono text-xs text-slate-300">
+              {Math.floor(elapsedSec / 60)}:{(elapsedSec % 60).toFixed(1).padStart(4, '0')} / {Math.floor(totalSec / 60)}:{(totalSec % 60).toFixed(1).padStart(4, '0')}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs">
+            <span className="hidden text-[11px] text-slate-500 xl:inline">
+              LMB Draw • RMB Pan • Scroll Zoom • Space Play
+            </span>
+
+            <select
+              value={speedIdx}
+              onChange={(e) => setSpeedIdx(Number(e.target.value))}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
+            >
+              {SPEEDS.map((s, i) => <option key={s} value={i}>{s}x</option>)}
+            </select>
+
+            {/* Quick Voice Filter Pill on Transport Bar */}
+            <button
+              onClick={() => setVoiceEnabled((v) => !v)}
+              className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 font-medium ${
+                voiceEnabled ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300' : 'border-slate-700 bg-slate-800 text-slate-400'
+              }`}
+              title="Toggle Voice Audio (M)"
+            >
+              {voiceEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+              Voice ({voiceSideFilter.toUpperCase()})
+            </button>
+
+            {/* Layers Popover */}
+            <div className="relative">
+              <button
+                onClick={() => setShowLayers((l) => !l)}
+                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700"
+              >
+                <Layers className="h-3.5 w-3.5" /> Layers
+              </button>
+              {showLayers && (
+                <div className="absolute bottom-9 right-0 z-30 w-48 space-y-1.5 rounded-xl border border-slate-700 bg-slate-900 p-3 text-xs shadow-2xl">
+                  {([
+                    ['utility', 'Utility'],
+                    ['cones', 'Vision Cones'],
+                    ['trails', 'Movement Trails'],
+                    ['names', 'Player Names'],
+                    ['autoAdvance', 'Auto-Next Round'],
+                    ['skipFreeze', 'Skip Freeze Time'],
+                    ...(mapMeta?.lowerZThreshold ? [['lowerFloor', 'Lower Floor']] : [])
+                  ] as [keyof typeof layers, string][]).map(([k, lbl]) => (
+                    <label key={k} className="flex cursor-pointer items-center gap-2 text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={layers[k]}
+                        onChange={(e) => setLayers((prev) => ({ ...prev, [k]: e.target.checked }))}
+                      />
+                      {lbl}
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              onClick={resetView}
+              className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 font-mono text-slate-200 hover:bg-slate-700"
+              title="Reset Zoom & Pan (R)"
+            >
+              <RotateCcw className="h-3 w-3" /> {zoom.toFixed(1)}x
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ToolBtn({ active, onClick, title, children }: { active?: boolean; onClick: () => void; title: string; children: React.ReactNode }) {
+  return (
+    <button
+      onClick={onClick}
+      title={title}
+      className={`rounded-md p-1.5 transition ${
+        active ? 'bg-sky-500 text-slate-950' : 'bg-slate-800/90 text-slate-200 hover:bg-slate-700'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+}
+
+function computeRadarBounds(img: HTMLImageElement) {
+  const def = { left: 0, top: 0, width: 1024, height: 1024, midX: 512, midY: 512 };
+  try {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    if (!ctx) return def;
+    ctx.drawImage(img, 0, 0, 256, 256);
+    const data = ctx.getImageData(0, 0, 256, 256).data;
+    let minX = 256, minY = 256, maxX = 0, maxY = 0;
+    for (let y = 0; y < 256; y++) {
+      for (let x = 0; x < 256; x++) {
+        const i = (y * 256 + x) * 4;
+        if (data[i + 3] > 20 && (data[i] > 18 || data[i + 1] > 18 || data[i + 2] > 24)) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX - minX < 32 || maxY - minY < 32) return def;
+    const pad = 8;
+    const left = Math.max(0, (minX - pad) * 4);
+    const top = Math.max(0, (minY - pad) * 4);
+    const right = Math.min(1024, (maxX + pad) * 4);
+    const bottom = Math.min(1024, (maxY + pad) * 4);
+    const width = Math.max(256, right - left);
+    const height = Math.max(256, bottom - top);
+    return { left, top, width, height, midX: left + width / 2, midY: top + height / 2 };
+  } catch {
+    return def;
+  }
+}
+
+function findFirstMovementTick(round: ReplayRoundData): number {
+  if (round.frames.length < 2) return round.startTick;
+  const startPos = new Map(round.frames[0].players.map((p) => [p.steamId, [p.posX, p.posY]]));
+  for (let i = 1; i < round.frames.length; i++) {
+    for (const p of round.frames[i].players) {
+      const sp = startPos.get(p.steamId);
+      if (sp && (p.posX - sp[0]) ** 2 + (p.posY - sp[1]) ** 2 > 35 * 35) {
+        return Math.max(round.startTick, round.frames[i].tick - 32);
+      }
+    }
+  }
+  return round.startTick;
+}
+
+function getInterpolatedPlayers(round: ReplayRoundData | null, tick: number): ReplayPlayerState[] {
+  if (!round || round.frames.length === 0) return [];
+  const frames = round.frames;
+  if (tick <= frames[0].tick) return frames[0].players;
+  if (tick >= frames[frames.length - 1].tick) return frames[frames.length - 1].players;
+
+  let lo = 0;
+  let hi = frames.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (frames[mid].tick < tick) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  const i1 = Math.max(1, Math.min(frames.length - 1, lo));
+  const f0 = frames[i1 - 1];
+  const f1 = frames[i1];
+  const alpha = f1.tick === f0.tick ? 0 : (tick - f0.tick) / (f1.tick - f0.tick);
+  const m1 = new Map(f1.players.map((p) => [p.steamId, p]));
+
+  return f0.players.map((p0) => {
+    const p1 = m1.get(p0.steamId);
+    if (!p1) return p0;
+    let dyaw = p1.yaw - p0.yaw;
+    while (dyaw > 180) dyaw -= 360;
+    while (dyaw < -180) dyaw += 360;
+    return {
+      ...p0,
+      posX: p0.posX + (p1.posX - p0.posX) * alpha,
+      posY: p0.posY + (p1.posY - p0.posY) * alpha,
+      yaw: p0.yaw + dyaw * alpha,
+      health: p1.health,
+      isAlive: p0.isAlive && (alpha < 0.5 || p1.isAlive),
+      isFiring: p0.isFiring || p1.isFiring,
+      activeWeapon: alpha < 0.5 ? p0.activeWeapon : p1.activeWeapon,
+      utilityMask: alpha < 0.5 ? p0.utilityMask : p1.utilityMask
+    };
+  });
+}

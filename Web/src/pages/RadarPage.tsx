@@ -1,0 +1,318 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Download, Flame, MapPin, Play, Target } from 'lucide-react';
+import { api, DuelEvent, MapMetadata, radarImageUrl, shortWeaponTag, worldToRadar } from '../api/client';
+import { ErrorBanner } from '../components/PageFeedback';
+
+interface Props {
+  steamId: string;
+  refreshKey: number;
+  onOpenReplay: (matchId: number, round?: number, tick?: number) => void;
+}
+
+type ViewMode = 'duels' | 'heatmap';
+type OutcomeFilter = 'all' | 'won' | 'lost';
+
+export default function RadarPage({ steamId, refreshKey, onOpenReplay }: Props) {
+  const [maps, setMaps] = useState<MapMetadata[]>([]);
+  const [selectedMap, setSelectedMap] = useState('de_mirage');
+  const [side, setSide] = useState('');
+  const [openingOnly, setOpeningOnly] = useState(false);
+  const [viewMode, setViewMode] = useState<ViewMode>('duels');
+  const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>('all');
+  const [weaponFilter, setWeaponFilter] = useState('');
+  const [showCallouts, setShowCallouts] = useState(true);
+  const [mapMeta, setMapMeta] = useState<MapMetadata | null>(null);
+  const [duels, setDuels] = useState<DuelEvent[]>([]);
+  const [selectedDuel, setSelectedDuel] = useState<DuelEvent | null>(null);
+  const [error, setError] = useState('');
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    api.maps().then(setMaps).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    setError('');
+    setSelectedDuel(null);
+    api.radar(selectedMap, side, openingOnly, steamId)
+      .then((d) => {
+        setMapMeta(d.map);
+        setDuels(d.duels);
+      })
+      .catch((e) => setError(e?.message || 'Failed to load radar duels'));
+  }, [selectedMap, side, openingOnly, steamId, refreshKey]);
+
+  const weapons = useMemo(() => {
+    const set = new Set<string>();
+    for (const d of duels) {
+      if (d.weapon) set.add(d.weapon);
+    }
+    return Array.from(set).sort();
+  }, [duels]);
+
+  const filteredDuels = useMemo(() => {
+    return duels.filter((d) => {
+      if (outcomeFilter === 'won' && !d.won) return false;
+      if (outcomeFilter === 'lost' && d.won) return false;
+      if (weaponFilter && d.weapon !== weaponFilter) return false;
+      return true;
+    });
+  }, [duels, outcomeFilter, weaponFilter]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !mapMeta) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const img = new Image();
+    img.src = radarImageUrl(mapMeta.mapName);
+
+    const draw = () => {
+      ctx.clearRect(0, 0, 1024, 1024);
+      ctx.fillStyle = '#090e1a';
+      ctx.fillRect(0, 0, 1024, 1024);
+      if (img.complete && img.naturalWidth > 0) {
+        ctx.drawImage(img, 0, 0, 1024, 1024);
+      }
+
+      if (viewMode === 'heatmap') {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        for (const d of filteredDuels) {
+          const [px, py] = worldToRadar(mapMeta, d.playerX, d.playerY, 1024);
+          const radius = d.isOpeningDuel ? 42 : 32;
+          const grad = ctx.createRadialGradient(px, py, 2, px, py, radius);
+          if (d.won) {
+            grad.addColorStop(0, 'rgba(34, 197, 94, 0.34)');
+            grad.addColorStop(0.5, 'rgba(16, 185, 129, 0.14)');
+            grad.addColorStop(1, 'rgba(16, 185, 129, 0)');
+          } else {
+            grad.addColorStop(0, 'rgba(239, 68, 68, 0.36)');
+            grad.addColorStop(0.5, 'rgba(249, 115, 22, 0.15)');
+            grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
+          }
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(px, py, radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      } else {
+        for (const d of filteredDuels) {
+          const [px, py] = worldToRadar(mapMeta, d.playerX, d.playerY, 1024);
+          const [ex, ey] = worldToRadar(mapMeta, d.enemyX, d.enemyY, 1024);
+          const isSel = selectedDuel === d;
+
+          ctx.strokeStyle = isSel
+            ? 'rgba(56, 189, 248, 0.95)'
+            : d.won
+              ? 'rgba(34, 197, 94, 0.32)'
+              : 'rgba(239, 68, 68, 0.32)';
+          ctx.lineWidth = isSel ? 3.5 : 2;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+
+          ctx.fillStyle = d.won ? 'rgba(34, 197, 94, 0.88)' : 'rgba(239, 68, 68, 0.88)';
+          ctx.beginPath();
+          ctx.arc(px, py, isSel ? 10 : d.isOpeningDuel ? 7 : 5, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (isSel) {
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2.5;
+            ctx.stroke();
+          }
+        }
+      }
+
+      if (showCallouts && mapMeta.callouts?.length) {
+        ctx.font = 'bold 15px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (const c of mapMeta.callouts) {
+          const [cx, cy] = worldToRadar(mapMeta, c.worldX, c.worldY, 1024);
+          const tw = ctx.measureText(c.name).width;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+          ctx.beginPath();
+          ctx.roundRect(cx - tw / 2 - 8, cy - 11, tw + 16, 22, 6);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(226, 232, 240, 0.92)';
+          ctx.fillText(c.name, cx, cy);
+        }
+      }
+    };
+
+    img.onload = draw;
+    draw();
+  }, [mapMeta, filteredDuels, viewMode, showCallouts, selectedDuel]);
+
+  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!canvasRef.current || !mapMeta) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const rx = ((e.clientX - rect.left) / rect.width) * 1024;
+    const ry = ((e.clientY - rect.top) / rect.height) * 1024;
+
+    let best: DuelEvent | null = null;
+    let bestDist2 = 24 * 24;
+    for (const d of filteredDuels) {
+      const [px, py] = worldToRadar(mapMeta, d.playerX, d.playerY, 1024);
+      const dist2 = (px - rx) ** 2 + (py - ry) ** 2;
+      if (dist2 < bestDist2) {
+        bestDist2 = dist2;
+        best = d;
+      }
+    }
+    setSelectedDuel(best);
+  };
+
+  const wins = filteredDuels.filter((d) => d.won).length;
+  const wr = filteredDuels.length > 0 ? (wins / filteredDuels.length) * 100 : 0;
+
+  const exportPng = () => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const a = document.createElement('a');
+    a.href = c.toDataURL('image/png');
+    a.download = `${selectedMap}_${viewMode}.png`;
+    a.click();
+  };
+
+  return (
+    <div className="space-y-4">
+      {error && <ErrorBanner message={error} />}
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            value={selectedMap}
+            onChange={(e) => setSelectedMap(e.target.value)}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
+          >
+            {maps.map((m) => (
+              <option key={m.mapName} value={m.mapName}>{m.displayName}</option>
+            ))}
+          </select>
+
+          <div className="flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs">
+            <button
+              onClick={() => setViewMode('duels')}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+                viewMode === 'duels' ? 'bg-sky-500 text-slate-950' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Target className="h-3.5 w-3.5" /> Duels
+            </button>
+            <button
+              onClick={() => setViewMode('heatmap')}
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+                viewMode === 'heatmap' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Flame className="h-3.5 w-3.5" /> Heatmap
+            </button>
+          </div>
+
+          <select
+            value={side}
+            onChange={(e) => setSide(e.target.value)}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+          >
+            <option value="">Both Sides</option>
+            <option value="CT">CT Side</option>
+            <option value="T">T Side</option>
+          </select>
+
+          <select
+            value={outcomeFilter}
+            onChange={(e) => setOutcomeFilter(e.target.value as OutcomeFilter)}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+          >
+            <option value="all">All Outcomes</option>
+            <option value="won">Won Duels Only</option>
+            <option value="lost">Lost Duels Only</option>
+          </select>
+
+          <select
+            value={weaponFilter}
+            onChange={(e) => setWeaponFilter(e.target.value)}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+          >
+            <option value="">All Weapons</option>
+            {weapons.map((w) => (
+              <option key={w} value={w}>{shortWeaponTag(w)}</option>
+            ))}
+          </select>
+
+          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
+            <input type="checkbox" checked={openingOnly} onChange={(e) => setOpeningOnly(e.target.checked)} />
+            Opening Only
+          </label>
+
+          <button
+            onClick={() => setShowCallouts((s) => !s)}
+            className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+              showCallouts
+                ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                : 'border-slate-700 bg-slate-900 text-slate-400'
+            }`}
+          >
+            <MapPin className="h-3.5 w-3.5" /> Callouts
+          </button>
+        </div>
+
+        <div className="flex items-center gap-3 text-xs">
+          <span className="font-mono text-slate-300">
+            {filteredDuels.length} duels • <b className="text-emerald-400">{wr.toFixed(1)}% WR</b>
+          </span>
+          <button
+            onClick={exportPng}
+            className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-slate-200 hover:bg-slate-700"
+          >
+            <Download className="h-3.5 w-3.5" /> Export PNG
+          </button>
+        </div>
+      </div>
+
+      <div className="relative flex justify-center rounded-xl border border-slate-800 bg-slate-950 p-3">
+        <canvas
+          ref={canvasRef}
+          width={1024}
+          height={1024}
+          onClick={handleCanvasClick}
+          className="max-h-[74vh] w-auto cursor-crosshair rounded-lg"
+        />
+
+        {selectedDuel && (
+          <div className="absolute bottom-5 right-5 w-64 rounded-xl border border-sky-500/40 bg-slate-900/95 p-3.5 text-xs shadow-2xl backdrop-blur">
+            <div className="flex items-center justify-between">
+              <span className={`rounded px-1.5 py-0.5 font-bold ${selectedDuel.won ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}`}>
+                {selectedDuel.won ? 'WON DUEL' : 'LOST DUEL'}
+              </span>
+              <button onClick={() => setSelectedDuel(null)} className="text-slate-400 hover:text-white">✕</button>
+            </div>
+            <div className="mt-2 space-y-1 text-slate-300">
+              <div>Round <b className="text-white">{selectedDuel.round}</b> • Side <b className="text-white">{selectedDuel.side}</b></div>
+              <div>Weapon: <b className="font-mono text-sky-300">{shortWeaponTag(selectedDuel.weapon)}</b></div>
+              {selectedDuel.isOpeningDuel && (
+                <div className="inline-block rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-bold text-violet-300">
+                  Opening Duel
+                </div>
+              )}
+            </div>
+            {selectedDuel.matchId > 0 && (
+              <button
+                onClick={() => onOpenReplay(selectedDuel.matchId, selectedDuel.round, Math.max(0, selectedDuel.tick - 96))}
+                className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-sky-500 py-1.5 font-semibold text-slate-950 hover:bg-sky-400"
+              >
+                <Play className="h-3.5 w-3.5" /> Watch in 2D Replay
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

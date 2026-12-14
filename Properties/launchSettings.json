@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "cs2Analyzer (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "cs2Analyzer (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

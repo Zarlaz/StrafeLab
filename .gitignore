@@ -1,0 +1,19 @@
+# .NET build artifacts
+bin/
+obj/
+wasm-out/
+*.user
+*.suo
+.vs/
+
+# Node / Vite artifacts
+Web/node_modules/
+Web/dist/
+Web/public/wasm/
+Web/*.tsbuildinfo
+
+# Local demo / DB files
+*.dem
+*.db
+*.db-wal
+*.db-shm

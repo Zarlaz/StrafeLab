@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="cs2Analyzer.Views.CounterStrafePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:lvc="using:LiveChartsCore.SkiaSharpView.WinUI"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <ScrollViewer Padding="24">
+        <StackPanel Spacing="20">
+            <Grid>
+                <StackPanel Spacing="4">
+                    <TextBlock FontSize="26" FontWeight="SemiBold" Text="Counter-Strafe &amp; First-Bullet Accuracy Lab" />
+                    <TextBlock
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="Measures your exact horizontal velocity (m_vecVelocity) at the first shot of every duel against CS2's 34% accuracy threshold." />
+                </StackPanel>
+
+                <ComboBox
+                    x:Name="WeaponFilterCombo"
+                    Width="200"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"
+                    Header="Filter Weapon"
+                    SelectionChanged="WeaponFilterCombo_SelectionChanged" />
+            </Grid>
+
+            <!-- Summary KPIs -->
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="ACCURATE COUNTER-STRAFES (&lt;= 34%)" />
+                        <TextBlock x:Name="AccuratePctText" FontSize="28" FontWeight="Bold" Foreground="#22C55E" Text="--" />
+                        <TextBlock x:Name="AccurateCountText" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="0 / 0 first shots" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="1" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="HIT RATE WHEN COUNTER-STRAFED" />
+                        <TextBlock x:Name="HitAccText" FontSize="28" FontWeight="Bold" Foreground="#38BDF8" Text="--" />
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="First-bullet contact below 34% speed" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="HIT RATE WHILE MOVING (&gt; 34%)" />
+                        <TextBlock x:Name="HitMovingText" FontSize="28" FontWeight="Bold" Foreground="#EF4444" Text="--" />
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Penalty from firing before stopping" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Velocity Histogram -->
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <StackPanel Spacing="10">
+                    <TextBlock FontSize="18" FontWeight="SemiBold" Text="Velocity Ratio Distribution at First Shot (% of Max Weapon Speed)" />
+                    <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Green buckets (0%–34%) are fully accurate. Red buckets (&gt;34%) suffer moving inaccuracy." />
+                    <lvc:CartesianChart x:Name="VelocityHistogramChart" Height="300" />
+                </StackPanel>
+            </Border>
+
+            <!-- Per-Weapon Breakdown -->
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <StackPanel Spacing="10">
+                    <TextBlock FontSize="18" FontWeight="SemiBold" Text="Breakdown by Weapon" />
+                    <Grid x:Name="WeaponHeaderGrid" Padding="4,4" Background="#1AFFFFFF" CornerRadius="4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="160" />
+                            <ColumnDefinition Width="105" />
+                            <ColumnDefinition Width="150" />
+                            <ColumnDefinition Width="135" />
+                            <ColumnDefinition Width="150" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" HorizontalAlignment="Left" Background="Transparent" BorderThickness="0" Click="SortWeaponHeader_Click" Content="Weapon" FontWeight="SemiBold" Padding="6,4" Tag="weapon" />
+                        <Button Grid.Column="1" HorizontalAlignment="Left" Background="Transparent" BorderThickness="0" Click="SortWeaponHeader_Click" Content="1st Shots ▼" FontWeight="SemiBold" Padding="4,4" Tag="shots" />
+                        <Button Grid.Column="2" HorizontalAlignment="Left" Background="Transparent" BorderThickness="0" Click="SortWeaponHeader_Click" Content="Counter-Strafe %" FontWeight="SemiBold" Padding="4,4" Tag="cs" />
+                        <Button Grid.Column="3" HorizontalAlignment="Left" Background="Transparent" BorderThickness="0" Click="SortWeaponHeader_Click" Content="Avg Speed %" FontWeight="SemiBold" Padding="4,4" Tag="speed" />
+                        <Button Grid.Column="4" HorizontalAlignment="Left" Background="Transparent" BorderThickness="0" Click="SortWeaponHeader_Click" Content="Hit % (Stopped)" FontWeight="SemiBold" Padding="4,4" Tag="hitacc" />
+                        <Button Grid.Column="5" HorizontalAlignment="Left" Background="Transparent" BorderThickness="0" Click="SortWeaponHeader_Click" Content="Hit % (Moving)" FontWeight="SemiBold" Padding="4,4" Tag="hitmov" />
+                    </Grid>
+                    <ListView x:Name="WeaponTableList" MaxHeight="320" SelectionMode="None" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

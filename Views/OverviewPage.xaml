@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="cs2Analyzer.Views.OverviewPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:lvc="using:LiveChartsCore.SkiaSharpView.WinUI"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <ScrollViewer Padding="24">
+        <StackPanel Spacing="20">
+            <StackPanel Spacing="4">
+                <TextBlock FontSize="26" FontWeight="SemiBold" Text="Overview &amp; Tilt Detector" />
+                <TextBlock
+                    x:Name="SubtitleText"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="Local CS2 mechanics breakdown across your parsed demos." />
+            </StackPanel>
+
+            <!-- Hero KPI Cards -->
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="6">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="COUNTER-STRAFE ACCURACY" />
+                        <TextBlock x:Name="KpiCounterStrafe" FontSize="30" FontWeight="Bold" Foreground="#22C55E" Text="--" />
+                        <TextBlock x:Name="KpiCounterStrafeSub" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="First shots below 34% speed" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="1" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="6">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="OVERFLICK RATE" />
+                        <TextBlock x:Name="KpiOverflick" FontSize="30" FontWeight="Bold" Foreground="#F97316" Text="--" />
+                        <TextBlock x:Name="KpiOverflickSub" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Avg overshoot: --" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="6">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="OPENING DUEL WINRATE" />
+                        <TextBlock x:Name="KpiOpening" FontSize="30" FontWeight="Bold" Foreground="#38BDF8" Text="--" />
+                        <TextBlock x:Name="KpiOpeningSub" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="0 opening duels tracked" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="3" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="6">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="MATCHES PARSED" />
+                        <TextBlock x:Name="KpiMatches" FontSize="30" FontWeight="Bold" Text="0" />
+                        <TextBlock x:Name="KpiMatchesSub" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="0 first-bullet engagements" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Tilt / Habit Comparison Card -->
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <StackPanel Spacing="14">
+                    <StackPanel Spacing="2">
+                        <TextBlock FontSize="18" FontWeight="SemiBold" Text="Tilted vs. Composed Habit Breakdown" />
+                        <TextBlock
+                            FontSize="13"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="Compares your mechanics during normal rounds against rounds entered on a 3+ round loss streak." />
+                    </StackPanel>
+
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border Grid.Column="0" Padding="14" Background="#1AFFFFFF" CornerRadius="6">
+                            <StackPanel Spacing="4">
+                                <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Counter-Strafe % (Normal → Tilted)" />
+                                <TextBlock x:Name="TiltCsValues" FontSize="20" FontWeight="SemiBold" Text="-- → --" />
+                                <TextBlock x:Name="TiltCsDelta" FontSize="13" Text="Delta: --" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Grid.Column="1" Padding="14" Background="#1AFFFFFF" CornerRadius="6">
+                            <StackPanel Spacing="4">
+                                <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Overflick % (Normal → Tilted)" />
+                                <TextBlock x:Name="TiltOverValues" FontSize="20" FontWeight="SemiBold" Text="-- → --" />
+                                <TextBlock x:Name="TiltOverDelta" FontSize="13" Text="Delta: --" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Grid.Column="2" Padding="14" Background="#1AFFFFFF" CornerRadius="6">
+                            <StackPanel Spacing="4">
+                                <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Opening Win % (Normal → Tilted)" />
+                                <TextBlock x:Name="TiltOpenValues" FontSize="20" FontWeight="SemiBold" Text="-- → --" />
+                                <TextBlock x:Name="TiltOpenDelta" FontSize="13" Text="Delta: --" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <TextBlock
+                        x:Name="TiltDiagnosisText"
+                        FontSize="14"
+                        Foreground="#FBBF24"
+                        TextWrapping="Wrap"
+                        Text="Import a .dem file or click 'Load Sample Data' in the top bar to generate habit diagnostics." />
+                </StackPanel>
+            </Border>
+
+            <!-- Match-over-Match Trend Chart -->
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <StackPanel Spacing="12">
+                    <TextBlock FontSize="18" FontWeight="SemiBold" Text="Mechanics Trend Across Recent Matches" />
+                    <lvc:CartesianChart x:Name="TrendChart" Height="280" />
+                </StackPanel>
+            </Border>
+
+            <!-- Map Pool Ban Helper & Multi-Kill Highlights -->
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border
+                    Grid.Column="0"
+                    Padding="18"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8">
+                    <StackPanel Spacing="10">
+                        <Grid>
+                            <TextBlock FontSize="18" FontWeight="SemiBold" Text="Map Pool &amp; Premier Ban Helper" />
+                            <TextBlock
+                                x:Name="MapPoolSummaryText"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                FontSize="12"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </Grid>
+                        <ListView x:Name="MapPoolList" MaxHeight="220" SelectionMode="None" />
+                    </StackPanel>
+                </Border>
+
+                <Border
+                    Grid.Column="1"
+                    Padding="18"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8">
+                    <StackPanel Spacing="10">
+                        <TextBlock FontSize="18" FontWeight="SemiBold" Text="Multi-Kill Highlights (3K / 4K / ACE)" />
+                        <ListView x:Name="HighlightsList" MaxHeight="220" SelectionMode="None" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Recent Matches -->
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <StackPanel Spacing="10">
+                    <TextBlock FontSize="18" FontWeight="SemiBold" Text="Recent Parsed Matches" />
+                    <ListView x:Name="RecentMatchesList" MaxHeight="260" SelectionMode="None" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

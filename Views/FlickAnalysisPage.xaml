@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="cs2Analyzer.Views.FlickAnalysisPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:lvc="using:LiveChartsCore.SkiaSharpView.WinUI"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <ScrollViewer Padding="24">
+        <StackPanel Spacing="20">
+            <StackPanel Spacing="4">
+                <TextBlock FontSize="26" FontWeight="SemiBold" Text="Overflick &amp; Micro-Correction Tracker" />
+                <TextBlock
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="Compares your crosshair angle 100ms before firing vs. the fire tick and 100ms post-shot to diagnose overflicking or underflicking." />
+            </StackPanel>
+
+            <!-- KPIs -->
+            <Grid ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="OVERFLICK RATE" />
+                        <TextBlock x:Name="OverflickPctText" FontSize="28" FontWeight="Bold" Foreground="#F97316" Text="--" />
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Crossed &gt; 0.5° past target" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="1" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="ON-TARGET FIRST FLICK" />
+                        <TextBlock x:Name="OnTargetPctText" FontSize="28" FontWeight="Bold" Foreground="#22C55E" Text="--" />
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Within ±0.5° of target" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="UNDERFLICK RATE" />
+                        <TextBlock x:Name="UnderflickPctText" FontSize="28" FontWeight="Bold" Foreground="#38BDF8" Text="--" />
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Stopped &gt; 0.5° short" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="3" Padding="18" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="AVG MICRO-CORRECTION" />
+                        <TextBlock x:Name="AvgMicroText" FontSize="28" FontWeight="Bold" Text="--" />
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="100ms post-shot adjustment" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Sensitivity Diagnosis -->
+            <Border
+                Padding="16"
+                Background="#1AF59E0B"
+                BorderBrush="#66F59E0B"
+                BorderThickness="1"
+                CornerRadius="8">
+                <TextBlock
+                    x:Name="SensitivityDiagnosisText"
+                    FontSize="14"
+                    TextWrapping="Wrap"
+                    Text="Parse demos or load sample data to analyze your flick bias." />
+            </Border>
+
+            <!-- Charts Row -->
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="2*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Padding="20" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="10">
+                        <TextBlock FontSize="18" FontWeight="SemiBold" Text="Overshoot Distribution (Degrees)" />
+                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Negative = Underflick (short) | 0° = On Target | Positive = Overflick (past target)" />
+                        <lvc:CartesianChart x:Name="OvershootHistogramChart" Height="290" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="1" Padding="20" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                    <StackPanel Spacing="10">
+                        <TextBlock FontSize="18" FontWeight="SemiBold" Text="Flick Breakdown" />
+                        <lvc:PieChart x:Name="FlickPieChart" Height="290" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Recent Flick Log -->
+            <Border
+                Padding="20"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="8">
+                <StackPanel Spacing="10">
+                    <TextBlock FontSize="18" FontWeight="SemiBold" Text="Recent Duel Flick Telemetry" />
+                    <Grid Padding="8,4" Background="#1AFFFFFF" CornerRadius="4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="80" />
+                            <ColumnDefinition Width="130" />
+                            <ColumnDefinition Width="130" />
+                            <ColumnDefinition Width="130" />
+                            <ColumnDefinition Width="130" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" FontWeight="SemiBold" Text="Round" />
+                        <TextBlock Grid.Column="1" FontWeight="SemiBold" Text="Weapon" />
+                        <TextBlock Grid.Column="2" FontWeight="SemiBold" Text="100ms Yaw Δ" />
+                        <TextBlock Grid.Column="3" FontWeight="SemiBold" Text="Overshoot" />
+                        <TextBlock Grid.Column="4" FontWeight="SemiBold" Text="Micro-Corr" />
+                        <TextBlock Grid.Column="5" FontWeight="SemiBold" Text="Classification" />
+                    </Grid>
+                    <ListView x:Name="FlickLogList" MaxHeight="280" SelectionMode="None" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

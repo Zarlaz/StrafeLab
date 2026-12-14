@@ -1,0 +1,1460 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+using cs2Analyzer.Models;
+using DemoFile;
+using DemoFile.Game.Cs;
+
+namespace cs2Analyzer.Parsing;
+
+public sealed class CsDemoAnalyzer
+{
+    private const int TicksPer100Ms = 6;      // ~93.75ms at 64 tick
+    private const int DuelResetTicks = 64;    // 1.0s between shots starts a new first-shot burst
+
+    private sealed class PendingEngagement
+    {
+        public int FireTick { get; init; }
+        public int Round { get; init; }
+        public ulong SteamId { get; init; }
+        public string ShooterName { get; init; } = string.Empty;
+        public ulong TargetSteamId { get; set; }
+        public string TargetName { get; set; } = string.Empty;
+        public string Weapon { get; init; } = string.Empty;
+        public float FirePitch { get; init; }
+        public float FireYaw { get; init; }
+        public float ShooterX { get; init; }
+        public float ShooterY { get; init; }
+        public float TargetX { get; set; }
+        public float TargetY { get; set; }
+        public double SpeedRatio { get; init; }
+        public bool IsAbove34Pct { get; init; }
+        public double YawDelta100ms { get; init; }
+        public double PitchDelta100ms { get; init; }
+        public double OvershootDeg { get; init; }
+        public FlickClassification Classification { get; init; }
+        public bool HasFlick { get; init; }
+        public bool IsConfirmed { get; set; }
+        public bool DidHit { get; set; }
+        public int LossStreak { get; init; }
+        public int ShotIndex { get; init; }
+    }
+
+    public static async Task<string> ComputeStreamHashAsync(Stream stream, CancellationToken ct = default)
+    {
+        if (stream.CanSeek) stream.Position = 0;
+        using var sha = SHA256.Create();
+        // Hash first 2MB + stream length for near-instant, collision-free demo identification
+        var buffer = new byte[Math.Min(stream.Length, 2 * 1024 * 1024)];
+        int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct);
+        sha.TransformBlock(buffer, 0, read, null, 0);
+        var lenBytes = BitConverter.GetBytes(stream.Length);
+        sha.TransformFinalBlock(lenBytes, 0, lenBytes.Length);
+        if (stream.CanSeek) stream.Position = 0;
+        return Convert.ToHexString(sha.Hash!);
+    }
+
+    public static async Task<string> ComputeFileHashAsync(string filePath, CancellationToken ct = default)
+    {
+        await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536, true);
+        return await ComputeStreamHashAsync(stream, ct);
+    }
+
+    public async Task<ParsedMatchBundle> ParseAsync(
+        string demoPath,
+        ulong? preferredSteamId,
+        IProgress<double>? progress = null,
+        CancellationToken ct = default)
+    {
+        var fileInfo = new FileInfo(demoPath);
+        await using var fileStream = new FileStream(demoPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 131072, true);
+        return await ParseStreamAsync(
+            fileStream,
+            fileInfo.Name,
+            demoPath,
+            fileInfo.LastWriteTimeUtc,
+            preferredSteamId,
+            progress,
+            ct,
+            decodeVoiceInMemory: false);
+    }
+
+    public async Task<ParsedMatchBundle> ParseStreamAsync(
+        Stream demoStream,
+        string fileName,
+        string sourceHint,
+        DateTime playedAtUtc,
+        ulong? preferredSteamId,
+        IProgress<double>? progress = null,
+        CancellationToken ct = default,
+        bool decodeVoiceInMemory = true,
+        bool decodeVoiceAudio = true)
+    {
+        var fileHash = await ComputeStreamHashAsync(demoStream, ct);
+
+        var demo = new CsDemoParser();
+        var history = new TickHistoryBuffer();
+
+        var allShots = new List<ShotEvent>(1024);
+        var allFlicks = new List<FlickEvent>(512);
+        var allDuels = new List<DuelEvent>(256);
+        var pendingEngagements = new List<PendingEngagement>(32);
+        var replayRounds = new List<ReplayRoundData>(32);
+        var timelineEvents = new List<MatchTimelineEvent>(512);
+        var replayUtilities = new List<ReplayUtilityEvent>(256);
+        var replayBlinds = new List<ReplayBlindEvent>(256);
+        var chatMessages = new List<MatchChatMessage>(128);
+        var voiceSegments = new List<MatchVoiceSegment>(128);
+        var activeVoiceBySpeaker = new Dictionary<ulong, (int Round, int StartTick, int LastTick, string Name, byte Side, List<byte[]> Packets)>();
+        var roundHabits = new List<PlayerRoundHabit>(512);
+        var voiceDir = decodeVoiceInMemory
+            ? string.Empty
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "cs2Analyzer", "Voice", fileHash[..Math.Min(12, fileHash.Length)]);
+        var playerLastTeam = new Dictionary<ulong, int>();
+        var lastVisibleTick = new Dictionary<(ulong Observer, ulong Enemy), int>();
+        var currentRoundFrames = new List<ReplayFrame>(512);
+
+        // Per-round habit accumulators keyed by SteamId
+        var blindEnemyCount = new Dictionary<ulong, int>();
+        var blindEnemySec = new Dictionary<ulong, double>();
+        var teamFlashCount = new Dictionary<ulong, int>();
+        var selfFlashCount = new Dictionary<ulong, int>();
+        var tradeKillCount = new Dictionary<ulong, int>();
+        var untradedDeathCount = new Dictionary<ulong, int>();
+        var unusedUtilOnDeath = new Dictionary<ulong, int>();
+        var lastKnownUtilityValue = new Dictionary<ulong, int>();
+        var sightWindows = new Dictionary<(ulong Observer, ulong Enemy), (int FirstTick, int LastTick)>();
+        var ttdSamplesByPlayer = new Dictionary<ulong, List<double>>();
+        var recentDeathsThisRound = new List<(int Tick, ulong VictimSid, ulong KillerSid, int VictimTeam)>();
+        var burstShotCountByPlayer = new Dictionary<ulong, int>();
+        var tapCountByPlayer = new Dictionary<ulong, int>();
+        var burstCountByPlayer = new Dictionary<ulong, int>();
+        var sprayCountByPlayer = new Dictionary<ulong, int>();
+        int currentRoundStartTick = 0;
+        int lastReplayCaptureTick = -100;
+        const int ReplayFrameIntervalTicks = 8; // 8 Hz at 64-tick
+
+        var lastShotTickByPlayer = new Dictionary<ulong, int>();
+        var lastFireTickForReplay = new Dictionary<ulong, int>();
+        var playerNames = new Dictionary<ulong, string>();
+        var playerKills = new Dictionary<ulong, int>();
+        var playerDeaths = new Dictionary<ulong, int>();
+
+        string mapName = "unknown";
+        int currentRound = 0;
+        bool isFreezeTime = true;
+        bool openingDuelRecordedThisRound = false;
+        int ctScore = 0;
+        int tScore = 0;
+        int ctLossStreak = 0;
+        int tLossStreak = 0;
+        int lastSampledTick = -1;
+        int lastHeavySampleTick = -100;
+        var aliveList = new List<CCSPlayerController>(12);
+
+        void SampleAllPlayers()
+        {
+            int tick = demo.CurrentDemoTick.Value;
+            if (tick == lastSampledTick)
+                return;
+            lastSampledTick = tick;
+
+            bool doHeavySample = (tick - lastHeavySampleTick) >= 8;
+            if (doHeavySample)
+            {
+                lastHeavySampleTick = tick;
+                aliveList.Clear();
+            }
+
+            foreach (var controller in demo.Players)
+            {
+                if (controller.SteamID == 0) continue;
+                playerNames[controller.SteamID] = controller.PlayerName ?? controller.SteamID.ToString();
+                if (controller.TeamNum is 2 or 3)
+                    playerLastTeam[controller.SteamID] = controller.TeamNum;
+
+                var pawn = controller.PlayerPawn;
+                if (pawn is null || !pawn.IsAlive) continue;
+
+                var origin = pawn.Origin;
+                var vel = pawn.Velocity;
+                var eye = pawn.EyeAngles;
+                bool crouched = (pawn.Flags & 2) != 0;      // FL_DUCKING
+                bool onGround = (pawn.Flags & 1) != 0;      // FL_ONGROUND
+
+                history.Record(controller.SteamID, new PlayerTickSample(
+                    tick,
+                    origin.X, origin.Y, origin.Z,
+                    vel.X, vel.Y, vel.Z,
+                    eye.Pitch, eye.Yaw,
+                    crouched, !onGround));
+
+                if (doHeavySample)
+                {
+                    if (controller.TeamNum is 2 or 3)
+                        aliveList.Add(controller);
+
+                    // Snapshot carried utility value while alive (Weapons is cleared before PlayerDeath fires)
+                    int utilVal = 0;
+                    foreach (var w in pawn.Weapons)
+                    {
+                        var cls = w.ServerClass.Name;
+                        if (cls.Contains("Smoke", StringComparison.OrdinalIgnoreCase)) utilVal += 300;
+                        else if (cls.Contains("Flash", StringComparison.OrdinalIgnoreCase)) utilVal += 200;
+                        else if (cls.Contains("HEGrenade", StringComparison.OrdinalIgnoreCase)) utilVal += 300;
+                        else if (cls.Contains("Molotov", StringComparison.OrdinalIgnoreCase)) utilVal += 400;
+                        else if (cls.Contains("Incendiary", StringComparison.OrdinalIgnoreCase)) utilVal += 500;
+                        else if (cls.Contains("Decoy", StringComparison.OrdinalIgnoreCase)) utilVal += 50;
+                    }
+                    lastKnownUtilityValue[controller.SteamID] = utilVal;
+                }
+            }
+
+            // Update TRUE visibility cache & FOV sight windows at 8Hz (every 8 ticks)
+            if (doHeavySample)
+            {
+                for (int i = 0; i < aliveList.Count; i++)
+                {
+                    var obs = aliveList[i];
+                    var obsPawn = obs.PlayerPawn!;
+                    var obsPos = obsPawn.Origin;
+                    var obsEye = obsPawn.EyeAngles;
+
+                    for (int j = 0; j < aliveList.Count; j++)
+                    {
+                        if (i == j) continue;
+                        var foe = aliveList[j];
+                        if (foe.TeamNum == obs.TeamNum) continue;
+
+                        var foePawn = foe.PlayerPawn!;
+                        if (!IsEnemyVisibleTo(obs, foePawn))
+                            continue;
+
+                        var visKey = (obs.SteamID, foe.SteamID);
+                        lastVisibleTick[visKey] = tick;
+
+                        var foePos = foePawn.Origin;
+                        float dx = foePos.X - obsPos.X;
+                        float dy = foePos.Y - obsPos.Y;
+                        float dz = foePos.Z - obsPos.Z;
+                        float distSq = dx * dx + dy * dy + dz * dz;
+                        if (distSq > 2400f * 2400f || MathF.Abs(dz) > 400f) continue;
+
+                        var (idealPitch, idealYaw) = TickHistoryBuffer.ComputeIdealAngles(
+                            obsPos.X, obsPos.Y, obsPos.Z + 60f,
+                            foePos.X, foePos.Y, foePos.Z + 60f);
+
+                        double dYaw = TickHistoryBuffer.NormalizeAngleDeg(obsEye.Yaw - idealYaw);
+                        double dPitch = TickHistoryBuffer.NormalizeAngleDeg(obsEye.Pitch - idealPitch);
+                        if (dYaw * dYaw + dPitch * dPitch <= 25.0 * 25.0)
+                        {
+                            if (!sightWindows.TryGetValue(visKey, out var win) || (tick - win.LastTick) > 96)
+                                sightWindows[visKey] = (tick, tick);
+                            else
+                                sightWindows[visKey] = (win.FirstTick, tick);
+                        }
+                    }
+                }
+            }
+
+            // Capture 8 Hz 2D replay frame for top-down live playback
+            if (currentRound > 0 && tick - lastReplayCaptureTick >= ReplayFrameIntervalTicks)
+            {
+                lastReplayCaptureTick = tick;
+                var framePlayers = new List<ReplayPlayerState>(10);
+                foreach (var controller in demo.Players)
+                {
+                    if (controller.SteamID == 0 || (controller.TeamNum != 2 && controller.TeamNum != 3))
+                        continue;
+                    var pawn = controller.PlayerPawn;
+                    var origin = pawn?.Origin ?? default;
+                    var eye = pawn?.EyeAngles ?? default;
+                    bool alive = pawn?.IsAlive ?? false;
+                    byte hp = alive ? (byte)Math.Clamp(pawn?.Health ?? 100, 0, 100) : (byte)0;
+                    bool firing = lastFireTickForReplay.TryGetValue(controller.SteamID, out int fTick) && (tick - fTick) <= ReplayFrameIntervalTicks;
+
+                    string activeWeapon = string.Empty;
+                    UtilityFlags uFlags = UtilityFlags.None;
+                    if (alive && pawn is not null)
+                    {
+                        activeWeapon = WeaponMetadata.NormalizeEntityClassName(pawn.ActiveWeapon?.ServerClass.Name);
+                        int flashSeen = 0;
+                        foreach (var w in pawn.Weapons)
+                        {
+                            var cls = w.ServerClass.Name;
+                            if (cls.Contains("Smoke", StringComparison.OrdinalIgnoreCase)) uFlags |= UtilityFlags.Smoke;
+                            else if (cls.Contains("Flash", StringComparison.OrdinalIgnoreCase))
+                            {
+                                flashSeen++;
+                                uFlags |= flashSeen == 1 ? UtilityFlags.Flash : UtilityFlags.Flash2;
+                            }
+                            else if (cls.Contains("Molotov", StringComparison.OrdinalIgnoreCase) || cls.Contains("Incendiary", StringComparison.OrdinalIgnoreCase))
+                                uFlags |= UtilityFlags.Molotov;
+                            else if (cls.Contains("HEGrenade", StringComparison.OrdinalIgnoreCase)) uFlags |= UtilityFlags.HeGrenade;
+                            else if (cls.Contains("C4", StringComparison.OrdinalIgnoreCase)) uFlags |= UtilityFlags.HasC4;
+                        }
+                        if (pawn.ItemServices?.HasDefuser == true)
+                            uFlags |= UtilityFlags.DefuseKit;
+                    }
+
+                    framePlayers.Add(new ReplayPlayerState(
+                        controller.SteamID,
+                        controller.PlayerName ?? controller.SteamID.ToString(),
+                        (byte)controller.TeamNum,
+                        origin.X,
+                        origin.Y,
+                        eye.Yaw,
+                        hp,
+                        alive,
+                        firing,
+                        activeWeapon,
+                        (byte)uFlags));
+                }
+
+                if (framePlayers.Count > 0)
+                    currentRoundFrames.Add(new ReplayFrame(tick, framePlayers));
+            }
+
+            // Flush any voice segments that have gone silent for >= 1.0s
+            if (activeVoiceBySpeaker.Count > 0)
+                FlushExpiredVoiceSegments(tick);
+
+            // Finalize pending engagements once their confirmation/micro-correction window elapses
+            for (int i = pendingEngagements.Count - 1; i >= 0; i--)
+            {
+                var pe = pendingEngagements[i];
+                int age = tick - pe.FireTick;
+                bool readyToCommit = pe.IsConfirmed && age >= TicksPer100Ms;
+                bool expiredUnconfirmed = !pe.IsConfirmed && age >= 48; // 0.75s combat confirmation window
+
+                if (readyToCommit)
+                {
+                    if (pe.ShotIndex >= 0 && pe.ShotIndex < allShots.Count)
+                        allShots[pe.ShotIndex] = allShots[pe.ShotIndex] with { IsFirstShotInDuel = true };
+
+                    if (pe.HasFlick)
+                    {
+                        double microCorr = 0.0;
+                        if (history.TryGetClosestSample(pe.SteamId, pe.FireTick + TicksPer100Ms, 3, out var post))
+                        {
+                            double dy = TickHistoryBuffer.NormalizeAngleDeg(post.Yaw - pe.FireYaw);
+                            double dp = TickHistoryBuffer.NormalizeAngleDeg(post.Pitch - pe.FirePitch);
+                            microCorr = Math.Round(Math.Sqrt(dy * dy + dp * dp), 2);
+                        }
+
+                        allFlicks.Add(new FlickEvent
+                        {
+                            Round = pe.Round,
+                            Tick = pe.FireTick,
+                            SteamId = pe.SteamId,
+                            Weapon = pe.Weapon,
+                            YawDelta100ms = pe.YawDelta100ms,
+                            PitchDelta100ms = pe.PitchDelta100ms,
+                            OvershootDeg = pe.OvershootDeg,
+                            MicroCorrectionDeg = microCorr,
+                            Classification = pe.Classification,
+                            DidHit = pe.DidHit,
+                            LossStreak = pe.LossStreak
+                        });
+                    }
+
+                    timelineEvents.Add(new MatchTimelineEvent
+                    {
+                        Round = pe.Round,
+                        Tick = pe.FireTick,
+                        EventType = MatchEventType.Engagement,
+                        ActorSteamId = pe.SteamId,
+                        ActorName = pe.ShooterName,
+                        TargetSteamId = pe.TargetSteamId,
+                        TargetName = string.IsNullOrWhiteSpace(pe.TargetName) ? "Enemy" : pe.TargetName,
+                        Weapon = pe.Weapon,
+                        PosX = pe.ShooterX,
+                        PosY = pe.ShooterY,
+                        TargetX = pe.TargetX,
+                        TargetY = pe.TargetY,
+                        SpeedRatio = pe.SpeedRatio,
+                        OvershootDeg = pe.OvershootDeg,
+                        IsAbove34Pct = pe.IsAbove34Pct,
+                        Summary = $"{pe.ShooterName} engaged {(string.IsNullOrWhiteSpace(pe.TargetName) ? "enemy" : pe.TargetName)} ({WeaponMetadata.GetDisplayName(pe.Weapon)}, {(pe.IsAbove34Pct ? "Moving" : "Stopped")} {pe.SpeedRatio * 100.0:0}%)"
+                    });
+
+                    pendingEngagements.RemoveAt(i);
+                }
+                else if (expiredUnconfirmed)
+                {
+                    // Random wall/smoke/air shot with no visible enemy and no combat -> discard
+                    pendingEngagements.RemoveAt(i);
+                }
+            }
+        }
+
+        void FinalizeVoiceSegment(ulong speakerSid)
+        {
+            if (!activeVoiceBySpeaker.TryGetValue(speakerSid, out var seg))
+                return;
+            activeVoiceBySpeaker.Remove(speakerSid);
+
+            int endTick = Math.Max(seg.StartTick + 16, seg.LastTick + 16);
+            double durSec = Math.Round((endTick - seg.StartTick) / 64.0, 2);
+            if (durSec < 0.25) return;
+
+            string? savedPath = null;
+            byte[]? wavBytes = null;
+            if (decodeVoiceAudio)
+            {
+                if (decodeVoiceInMemory)
+                {
+                    wavBytes = Cs2VoiceDecoder.DecodeToWavBytes(seg.Packets);
+                }
+                else
+                {
+                    string wavPath = Path.Combine(voiceDir, $"r{seg.Round}_{speakerSid}_{seg.StartTick}.wav");
+                    savedPath = Cs2VoiceDecoder.DecodeAndWriteWav(seg.Packets, wavPath);
+                }
+            }
+
+            voiceSegments.Add(new MatchVoiceSegment
+            {
+                Round = seg.Round,
+                SpeakerSteamId = speakerSid,
+                SpeakerName = seg.Name,
+                Side = seg.Side,
+                StartTick = seg.StartTick,
+                EndTick = endTick,
+                DurationSec = durSec,
+                AudioFilePath = savedPath ?? string.Empty,
+                AudioWavBytes = wavBytes
+            });
+        }
+
+        void FlushExpiredVoiceSegments(int currentTick, bool forceAll = false)
+        {
+            var keys = activeVoiceBySpeaker.Keys.ToList();
+            foreach (var k in keys)
+            {
+                if (forceAll || (currentTick - activeVoiceBySpeaker[k].LastTick) >= 64)
+                    FinalizeVoiceSegment(k);
+            }
+        }
+
+        void FlushCurrentReplayRound(int endTick)
+        {
+            FlushExpiredVoiceSegments(endTick, forceAll: true);
+            if (currentRound > 0 && currentRoundFrames.Count > 0)
+            {
+                replayRounds.Add(new ReplayRoundData(
+                    currentRound,
+                    currentRoundStartTick,
+                    Math.Max(endTick, currentRoundFrames[^1].Tick),
+                    ReplayFrameIntervalTicks,
+                    new List<ReplayFrame>(currentRoundFrames)));
+                currentRoundFrames.Clear();
+            }
+
+            if (currentRound > 0)
+            {
+                // Finalize burst classification for any remaining shots
+                foreach (var kvp in burstShotCountByPlayer)
+                {
+                    if (kvp.Value == 1) tapCountByPlayer[kvp.Key] = tapCountByPlayer.GetValueOrDefault(kvp.Key) + 1;
+                    else if (kvp.Value <= 4) burstCountByPlayer[kvp.Key] = burstCountByPlayer.GetValueOrDefault(kvp.Key) + 1;
+                    else sprayCountByPlayer[kvp.Key] = sprayCountByPlayer.GetValueOrDefault(kvp.Key) + 1;
+                }
+
+                // Emit PlayerRoundHabit rows for every player seen in this round
+                foreach (var sid in playerNames.Keys)
+                {
+                    int taps = tapCountByPlayer.GetValueOrDefault(sid);
+                    int bursts = burstCountByPlayer.GetValueOrDefault(sid);
+                    int sprays = sprayCountByPlayer.GetValueOrDefault(sid);
+                    int uu = unusedUtilOnDeath.GetValueOrDefault(sid);
+                    int eb = blindEnemyCount.GetValueOrDefault(sid);
+                    double ebd = blindEnemySec.GetValueOrDefault(sid);
+                    int tf = teamFlashCount.GetValueOrDefault(sid);
+                    int sf = selfFlashCount.GetValueOrDefault(sid);
+                    int tk = tradeKillCount.GetValueOrDefault(sid);
+                    int ud = untradedDeathCount.GetValueOrDefault(sid);
+                    double avgTtd = ttdSamplesByPlayer.TryGetValue(sid, out var ttdList) && ttdList.Count > 0
+                        ? Math.Round(ttdList.Average(), 1)
+                        : 0.0;
+
+                    if (taps + bursts + sprays + uu + eb + tf + sf + tk + ud == 0 && avgTtd == 0)
+                        continue;
+
+                    roundHabits.Add(new PlayerRoundHabit
+                    {
+                        Round = currentRound,
+                        SteamId = sid,
+                        UnusedUtilityValue = uu,
+                        EnemiesBlinded = eb,
+                        EnemyBlindDurationSec = Math.Round(ebd, 2),
+                        TeamFlashes = tf,
+                        SelfFlashes = sf,
+                        TradeKills = tk,
+                        UntradedDeaths = ud,
+                        AvgTtdMs = avgTtd,
+                        TapEngagements = taps,
+                        BurstEngagements = bursts,
+                        SprayEngagements = sprays
+                    });
+                }
+
+                blindEnemyCount.Clear();
+                blindEnemySec.Clear();
+                teamFlashCount.Clear();
+                selfFlashCount.Clear();
+                tradeKillCount.Clear();
+                untradedDeathCount.Clear();
+                unusedUtilOnDeath.Clear();
+                lastKnownUtilityValue.Clear();
+                lastVisibleTick.Clear();
+                sightWindows.Clear();
+                ttdSamplesByPlayer.Clear();
+                recentDeathsThisRound.Clear();
+                burstShotCountByPlayer.Clear();
+                tapCountByPlayer.Clear();
+                burstCountByPlayer.Clear();
+                sprayCountByPlayer.Clear();
+            }
+        }
+
+        // Text Chat extraction (SayText2)
+        demo.BaseUserMessageEvents.UserMessageSayText2 += e =>
+        {
+            string msg = e.Param2?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(msg)) return;
+
+            string senderName = e.Param1?.Trim() ?? string.Empty;
+            var senderCtrl = demo.Players.FirstOrDefault(p => p.EntityIndex.Value == e.Entityindex)
+                ?? demo.Players.FirstOrDefault(p => !string.IsNullOrEmpty(senderName) && string.Equals(p.PlayerName, senderName, StringComparison.OrdinalIgnoreCase));
+
+            ulong senderSid = senderCtrl?.SteamID ?? 0;
+            if (string.IsNullOrWhiteSpace(senderName))
+                senderName = senderCtrl?.PlayerName ?? "Player";
+            byte side = (byte)(senderCtrl?.TeamNum ?? 0);
+            bool isTeam = e.Messagename?.Contains("Team", StringComparison.OrdinalIgnoreCase) == true
+                || e.Messagename?.Contains("T_", StringComparison.OrdinalIgnoreCase) == true
+                || e.Messagename?.Contains("CT_", StringComparison.OrdinalIgnoreCase) == true;
+
+            chatMessages.Add(new MatchChatMessage
+            {
+                Round = Math.Max(1, currentRound),
+                Tick = demo.CurrentDemoTick.Value,
+                SenderSteamId = senderSid,
+                SenderName = senderName,
+                Side = side,
+                IsTeamChat = isTeam,
+                Message = msg
+            });
+        };
+
+        // Voice Chat extraction (SvcVoiceData — present in Faceit & community server demos)
+        demo.PacketEvents.SvcVoiceData += e =>
+        {
+            if (e.Audio?.VoiceData is null || e.Audio.VoiceData.Length == 0)
+                return;
+
+            int tick = demo.CurrentDemoTick.Value;
+            ulong speakerSid = e.Xuid;
+            var speakerCtrl = demo.Players.FirstOrDefault(p => p.SteamID == speakerSid);
+
+            if (speakerSid == 0)
+                return;
+
+            string name = speakerCtrl?.PlayerName ?? playerNames.GetValueOrDefault(speakerSid, speakerSid.ToString());
+            byte side = (byte)(speakerCtrl?.TeamNum ?? playerLastTeam.GetValueOrDefault(speakerSid, 0));
+            var rawBytes = e.Audio.VoiceData.ToByteArray();
+
+            if (activeVoiceBySpeaker.TryGetValue(speakerSid, out var existing))
+            {
+                if (tick - existing.LastTick >= 64)
+                {
+                    FinalizeVoiceSegment(speakerSid);
+                    activeVoiceBySpeaker[speakerSid] = (Math.Max(1, currentRound), tick, tick, name, side, new List<byte[]> { rawBytes });
+                }
+                else
+                {
+                    existing.Packets.Add(rawBytes);
+                    activeVoiceBySpeaker[speakerSid] = (existing.Round, existing.StartTick, tick, name, side, existing.Packets);
+                }
+            }
+            else
+            {
+                activeVoiceBySpeaker[speakerSid] = (Math.Max(1, currentRound), tick, tick, name, side, new List<byte[]> { rawBytes });
+            }
+        };
+
+        demo.Source1GameEvents.RoundStart += _ =>
+        {
+            int tick = demo.CurrentDemoTick.Value;
+            FlushCurrentReplayRound(tick);
+            currentRound++;
+            isFreezeTime = true;
+            currentRoundStartTick = tick;
+            lastReplayCaptureTick = tick - ReplayFrameIntervalTicks;
+            openingDuelRecordedThisRound = false;
+            lastShotTickByPlayer.Clear();
+
+            timelineEvents.Add(new MatchTimelineEvent
+            {
+                Round = currentRound,
+                Tick = tick,
+                EventType = MatchEventType.RoundStart,
+                Summary = $"Round {currentRound} started (CT {ctScore} - {tScore} T)"
+            });
+        };
+
+        demo.Source1GameEvents.RoundFreezeEnd += _ =>
+        {
+            isFreezeTime = false;
+        };
+
+        demo.Source1GameEvents.RoundEnd += e =>
+        {
+            int tick = demo.CurrentDemoTick.Value;
+            // CS2 TeamNumber: 2 = T, 3 = CT
+            string winnerLabel = "Draw";
+            if (e.Winner == 3)
+            {
+                ctScore++;
+                ctLossStreak = 0;
+                tLossStreak++;
+                winnerLabel = "CT";
+            }
+            else if (e.Winner == 2)
+            {
+                tScore++;
+                tLossStreak = 0;
+                ctLossStreak++;
+                winnerLabel = "T";
+            }
+
+            timelineEvents.Add(new MatchTimelineEvent
+            {
+                Round = Math.Max(1, currentRound),
+                Tick = tick,
+                EventType = MatchEventType.RoundEnd,
+                Summary = $"Round {Math.Max(1, currentRound)} won by {winnerLabel} (CT {ctScore} - {tScore} T)"
+            });
+        };
+
+        demo.Source1GameEvents.BombPlanted += e =>
+        {
+            var p = e.Player;
+            var pos = p?.PlayerPawn?.Origin ?? default;
+            int tick = demo.CurrentDemoTick.Value;
+            int rnd = Math.Max(1, currentRound);
+
+            replayUtilities.Add(new ReplayUtilityEvent
+            {
+                Round = rnd,
+                StartTick = tick,
+                EndTick = tick + 2560, // 40s C4 timer at 64 tick
+                UtilityType = UtilityType.Bomb,
+                ThrowerSteamId = p?.SteamID ?? 0,
+                ThrowerName = p?.PlayerName ?? "Terrorist",
+                Side = 2,
+                ThrowX = pos.X,
+                ThrowY = pos.Y,
+                LandX = pos.X,
+                LandY = pos.Y
+            });
+
+            timelineEvents.Add(new MatchTimelineEvent
+            {
+                Round = rnd,
+                Tick = tick,
+                EventType = MatchEventType.BombPlant,
+                ActorSteamId = p?.SteamID ?? 0,
+                ActorName = p?.PlayerName ?? "Terrorist",
+                Weapon = "c4",
+                PosX = pos.X,
+                PosY = pos.Y,
+                Summary = $"{p?.PlayerName ?? "T"} planted the bomb"
+            });
+        };
+
+        demo.Source1GameEvents.BombDefused += e =>
+        {
+            var p = e.Player;
+            var pos = p?.PlayerPawn?.Origin ?? default;
+            int tick = demo.CurrentDemoTick.Value;
+            int rnd = Math.Max(1, currentRound);
+
+            // End the active C4 timer at defuse tick
+            for (int i = replayUtilities.Count - 1; i >= 0; i--)
+            {
+                if (replayUtilities[i].Round == rnd && replayUtilities[i].UtilityType == UtilityType.Bomb)
+                {
+                    replayUtilities[i] = replayUtilities[i] with { EndTick = tick };
+                    break;
+                }
+            }
+
+            timelineEvents.Add(new MatchTimelineEvent
+            {
+                Round = rnd,
+                Tick = tick,
+                EventType = MatchEventType.BombDefuse,
+                ActorSteamId = p?.SteamID ?? 0,
+                ActorName = p?.PlayerName ?? "Counter-Terrorist",
+                Weapon = "defuser",
+                PosX = pos.X,
+                PosY = pos.Y,
+                Summary = $"{p?.PlayerName ?? "CT"} defused the bomb"
+            });
+        };
+
+        demo.Source1GameEvents.SmokegrenadeDetonate += e =>
+        {
+            var p = e.Player;
+            var tPos = p?.PlayerPawn?.Origin ?? default;
+            int tick = demo.CurrentDemoTick.Value;
+            int rnd = Math.Max(1, currentRound);
+            replayUtilities.Add(new ReplayUtilityEvent
+            {
+                Round = rnd,
+                StartTick = tick,
+                EndTick = tick + 1152, // 18s smoke duration
+                UtilityType = UtilityType.Smoke,
+                ThrowerSteamId = p?.SteamID ?? 0,
+                ThrowerName = p?.PlayerName ?? "Player",
+                Side = (byte)(p?.TeamNum ?? 2),
+                ThrowX = tPos.X,
+                ThrowY = tPos.Y,
+                LandX = e.X,
+                LandY = e.Y
+            });
+            timelineEvents.Add(new MatchTimelineEvent
+            {
+                Round = rnd,
+                Tick = tick,
+                EventType = MatchEventType.Utility,
+                ActorSteamId = p?.SteamID ?? 0,
+                ActorName = p?.PlayerName ?? "Player",
+                Weapon = "smokegrenade",
+                PosX = tPos.X,
+                PosY = tPos.Y,
+                TargetX = e.X,
+                TargetY = e.Y,
+                Summary = $"{p?.PlayerName ?? "Player"} popped a Smoke"
+            });
+        };
+
+        demo.Source1GameEvents.InfernoStartburn += e =>
+        {
+            int tick = demo.CurrentDemoTick.Value;
+            int rnd = Math.Max(1, currentRound);
+            replayUtilities.Add(new ReplayUtilityEvent
+            {
+                Round = rnd,
+                StartTick = tick,
+                EndTick = tick + 448, // ~7s molotov burn
+                UtilityType = UtilityType.Molotov,
+                ThrowerSteamId = 0,
+                ThrowerName = "Player",
+                Side = 2,
+                ThrowX = e.X,
+                ThrowY = e.Y,
+                LandX = e.X,
+                LandY = e.Y
+            });
+            timelineEvents.Add(new MatchTimelineEvent
+            {
+                Round = rnd,
+                Tick = tick,
+                EventType = MatchEventType.Utility,
+                Weapon = "molotov",
+                PosX = e.X,
+                PosY = e.Y,
+                TargetX = e.X,
+                TargetY = e.Y,
+                Summary = "Molotov / Incendiary ignited"
+            });
+        };
+
+        demo.Source1GameEvents.FlashbangDetonate += e =>
+        {
+            var p = e.Player;
+            var tPos = p?.PlayerPawn?.Origin ?? default;
+            int tick = demo.CurrentDemoTick.Value;
+            int rnd = Math.Max(1, currentRound);
+            replayUtilities.Add(new ReplayUtilityEvent
+            {
+                Round = rnd,
+                StartTick = tick,
+                EndTick = tick + 54, // ~0.85s visual pop
+                UtilityType = UtilityType.Flashbang,
+                ThrowerSteamId = p?.SteamID ?? 0,
+                ThrowerName = p?.PlayerName ?? "Player",
+                Side = (byte)(p?.TeamNum ?? 2),
+                ThrowX = tPos.X,
+                ThrowY = tPos.Y,
+                LandX = e.X,
+                LandY = e.Y
+            });
+            timelineEvents.Add(new MatchTimelineEvent
+            {
+                Round = rnd,
+                Tick = tick,
+                EventType = MatchEventType.Utility,
+                ActorSteamId = p?.SteamID ?? 0,
+                ActorName = p?.PlayerName ?? "Player",
+                Weapon = "flashbang",
+                PosX = tPos.X,
+                PosY = tPos.Y,
+                TargetX = e.X,
+                TargetY = e.Y,
+                Summary = $"{p?.PlayerName ?? "Player"} popped a Flashbang"
+            });
+        };
+
+        demo.Source1GameEvents.HegrenadeDetonate += e =>
+        {
+            var p = e.Player;
+            var tPos = p?.PlayerPawn?.Origin ?? default;
+            int tick = demo.CurrentDemoTick.Value;
+            int rnd = Math.Max(1, currentRound);
+            replayUtilities.Add(new ReplayUtilityEvent
+            {
+                Round = rnd,
+                StartTick = tick,
+                EndTick = tick + 64, // 1.0s shockwave
+                UtilityType = UtilityType.HeGrenade,
+                ThrowerSteamId = p?.SteamID ?? 0,
+                ThrowerName = p?.PlayerName ?? "Player",
+                Side = (byte)(p?.TeamNum ?? 2),
+                ThrowX = tPos.X,
+                ThrowY = tPos.Y,
+                LandX = e.X,
+                LandY = e.Y
+            });
+            timelineEvents.Add(new MatchTimelineEvent
+            {
+                Round = rnd,
+                Tick = tick,
+                EventType = MatchEventType.Utility,
+                ActorSteamId = p?.SteamID ?? 0,
+                ActorName = p?.PlayerName ?? "Player",
+                Weapon = "hegrenade",
+                PosX = tPos.X,
+                PosY = tPos.Y,
+                TargetX = e.X,
+                TargetY = e.Y,
+                Summary = $"{p?.PlayerName ?? "Player"} detonated an HE Grenade"
+            });
+        };
+
+        demo.Source1GameEvents.PlayerBlind += e =>
+        {
+            var attacker = e.Attacker;
+            var victim = e.Player;
+            if (victim is null || victim.SteamID == 0 || e.BlindDuration < 0.4f)
+                return;
+
+            int tick = demo.CurrentDemoTick.Value;
+            int rnd = Math.Max(1, currentRound);
+            ulong aSid = attacker?.SteamID ?? 0;
+            string aName = attacker?.PlayerName ?? "Flashbang";
+            string vName = victim.PlayerName ?? victim.SteamID.ToString();
+
+            replayBlinds.Add(new ReplayBlindEvent
+            {
+                Round = rnd,
+                VictimSteamId = victim.SteamID,
+                VictimName = vName,
+                AttackerSteamId = aSid,
+                AttackerName = aName,
+                StartTick = tick,
+                EndTick = tick + (int)(e.BlindDuration * 64.0f),
+                DurationSec = Math.Round(e.BlindDuration, 2)
+            });
+
+            if (e.BlindDuration >= 0.8f)
+            {
+                var aPos = attacker?.PlayerPawn?.Origin ?? default;
+                var vPos = victim.PlayerPawn?.Origin ?? default;
+                bool isTeam = attacker is not null && victim.SteamID != aSid && victim.TeamNum == attacker.TeamNum;
+                timelineEvents.Add(new MatchTimelineEvent
+                {
+                    Round = rnd,
+                    Tick = tick,
+                    EventType = MatchEventType.Utility,
+                    ActorSteamId = aSid,
+                    ActorName = aName,
+                    TargetSteamId = victim.SteamID,
+                    TargetName = vName,
+                    Weapon = "flashbang",
+                    PosX = aPos.X,
+                    PosY = aPos.Y,
+                    TargetX = vPos.X,
+                    TargetY = vPos.Y,
+                    Summary = $"{aName} blinded {vName} ({e.BlindDuration:0.0}s){(isTeam ? " [TEAM]" : "")}"
+                });
+            }
+
+            if (attacker is null || aSid == 0)
+                return;
+            if (victim.SteamID == aSid)
+            {
+                selfFlashCount[aSid] = selfFlashCount.GetValueOrDefault(aSid) + 1;
+            }
+            else if (victim.TeamNum == attacker.TeamNum)
+            {
+                teamFlashCount[aSid] = teamFlashCount.GetValueOrDefault(aSid) + 1;
+            }
+            else
+            {
+                blindEnemyCount[aSid] = blindEnemyCount.GetValueOrDefault(aSid) + 1;
+                blindEnemySec[aSid] = blindEnemySec.GetValueOrDefault(aSid) + e.BlindDuration;
+            }
+        };
+
+        demo.Source1GameEvents.WeaponFire += e =>
+        {
+            SampleAllPlayers();
+            if (isFreezeTime || currentRound <= 0)
+                return;
+
+            var player = e.Player;
+            var pawn = player?.PlayerPawn;
+            if (player is null || pawn is null || player.SteamID == 0)
+                return;
+
+            if (!WeaponMetadata.IsTrackableFirearm(e.Weapon))
+                return;
+
+            ulong sid = player.SteamID;
+            int tick = demo.CurrentDemoTick.Value;
+            string weapon = WeaponMetadata.NormalizeWeaponName(e.Weapon);
+
+            bool isFirstShot = !lastShotTickByPlayer.TryGetValue(sid, out int prevTick) || (tick - prevTick) >= DuelResetTicks;
+            if (isFirstShot && burstShotCountByPlayer.TryGetValue(sid, out int prevBurstCount) && prevBurstCount > 0)
+            {
+                if (prevBurstCount == 1) tapCountByPlayer[sid] = tapCountByPlayer.GetValueOrDefault(sid) + 1;
+                else if (prevBurstCount <= 4) burstCountByPlayer[sid] = burstCountByPlayer.GetValueOrDefault(sid) + 1;
+                else sprayCountByPlayer[sid] = sprayCountByPlayer.GetValueOrDefault(sid) + 1;
+                burstShotCountByPlayer[sid] = 1;
+            }
+            else
+            {
+                burstShotCountByPlayer[sid] = burstShotCountByPlayer.GetValueOrDefault(sid) + 1;
+            }
+            lastShotTickByPlayer[sid] = tick;
+            lastFireTickForReplay[sid] = tick;
+
+            var vel = pawn.Velocity;
+            double speedXY = Math.Sqrt((double)vel.X * vel.X + (double)vel.Y * vel.Y);
+            double maxSpeed = WeaponMetadata.GetMaxSpeed(weapon);
+            double speedRatio = maxSpeed > 0 ? speedXY / maxSpeed : 0.0;
+            bool above34 = speedRatio > WeaponMetadata.CounterStrafeThresholdRatio;
+
+            var origin = pawn.Origin;
+            bool crouched = (pawn.Flags & 2) != 0;
+            bool airborne = (pawn.Flags & 1) == 0;
+            int lossStreak = player.TeamNum == 3 ? ctLossStreak : tLossStreak;
+
+            int shotIdx = allShots.Count;
+            allShots.Add(new ShotEvent
+            {
+                Round = Math.Max(1, currentRound),
+                Tick = tick,
+                SteamId = sid,
+                Weapon = weapon,
+                SpeedXY = Math.Round(speedXY, 1),
+                MaxWeaponSpeed = maxSpeed,
+                SpeedRatio = Math.Round(speedRatio, 3),
+                IsAbove34Pct = above34,
+                IsFirstShotInDuel = false, // Promoted to true only when enemy is truly visible or combat is confirmed
+                IsCrouched = crouched,
+                IsAirborne = airborne,
+                DidHit = false,
+                WasHeadshot = false,
+                PosX = origin.X,
+                PosY = origin.Y,
+                PosZ = origin.Z,
+                LossStreak = lossStreak
+            });
+
+            // Only count as a duel/engagement if enemy is actually visible (EntitySpottedState) or confirmed by combat
+            if (isFirstShot)
+            {
+                var eye = pawn.EyeAngles;
+                var visibleTarget = FindClosestVisibleEnemyInCone(
+                    demo, player, origin, eye.Pitch, eye.Yaw,
+                    maxConeDeg: 15.0, maxDist: 2800f, tick: tick, lastVisibleTick: lastVisibleTick);
+
+                bool hasFlick = false;
+                double overshoot = 0, yawDelta = 0, pitchDelta = 0;
+                var cls = FlickClassification.OnTarget;
+                ulong targetSid = 0;
+                string targetName = string.Empty;
+                float tx = 0, ty = 0;
+
+                if (visibleTarget is not null)
+                {
+                    var tOrigin = visibleTarget.Origin;
+                    var targetCtrl = visibleTarget.Controller;
+                    targetSid = targetCtrl?.SteamID ?? 0;
+                    targetName = targetCtrl?.PlayerName ?? "Enemy";
+                    tx = tOrigin.X;
+                    ty = tOrigin.Y;
+
+                    if (history.TryGetClosestSample(sid, tick - TicksPer100Ms, 4, out var preSample))
+                    {
+                        float shooterEyeZ = origin.Z + (crouched ? 46f : 64f);
+                        float targetHeadZ = tOrigin.Z + ((visibleTarget.Flags & 2) != 0 ? 46f : 64f);
+
+                        var (idealPitch, idealYaw) = TickHistoryBuffer.ComputeIdealAngles(
+                            origin.X, origin.Y, shooterEyeZ,
+                            tOrigin.X, tOrigin.Y, targetHeadZ);
+
+                        (overshoot, cls, yawDelta, pitchDelta) = TickHistoryBuffer.EvaluateFlick(
+                            preSample.Pitch, preSample.Yaw,
+                            eye.Pitch, eye.Yaw,
+                            idealPitch, idealYaw);
+                        hasFlick = true;
+                    }
+                }
+
+                pendingEngagements.Add(new PendingEngagement
+                {
+                    FireTick = tick,
+                    Round = Math.Max(1, currentRound),
+                    SteamId = sid,
+                    ShooterName = player.PlayerName ?? sid.ToString(),
+                    TargetSteamId = targetSid,
+                    TargetName = targetName,
+                    Weapon = weapon,
+                    FirePitch = eye.Pitch,
+                    FireYaw = eye.Yaw,
+                    ShooterX = origin.X,
+                    ShooterY = origin.Y,
+                    TargetX = tx,
+                    TargetY = ty,
+                    SpeedRatio = Math.Round(speedRatio, 3),
+                    IsAbove34Pct = above34,
+                    YawDelta100ms = yawDelta,
+                    PitchDelta100ms = pitchDelta,
+                    OvershootDeg = overshoot,
+                    Classification = cls,
+                    HasFlick = hasFlick,
+                    IsConfirmed = visibleTarget is not null, // True visibility immediately confirms; otherwise waits for combat hit/kill
+                    DidHit = false,
+                    LossStreak = lossStreak,
+                    ShotIndex = shotIdx
+                });
+            }
+        };
+
+        demo.Source1GameEvents.PlayerHurt += e =>
+        {
+            var attacker = e.Attacker;
+            if (attacker is null || attacker.SteamID == 0) return;
+
+            int tick = demo.CurrentDemoTick.Value;
+            ulong sid = attacker.SteamID;
+            bool hs = e.Hitgroup == 1; // HITGROUP_HEAD
+
+            // Mark matching recent shot (within 2 ticks) as a hit
+            for (int i = allShots.Count - 1; i >= Math.Max(0, allShots.Count - 16); i--)
+            {
+                var s = allShots[i];
+                if (s.SteamId == sid && Math.Abs(tick - s.Tick) <= 2)
+                {
+                    allShots[i] = s with { DidHit = true, WasHeadshot = s.WasHeadshot || hs };
+                    break;
+                }
+            }
+
+            var victim = e.Player;
+            foreach (var pe in pendingEngagements)
+            {
+                if (pe.SteamId == sid && Math.Abs(tick - pe.FireTick) <= 48 && victim is not null && victim.TeamNum != attacker.TeamNum)
+                {
+                    pe.IsConfirmed = true;
+                    if (Math.Abs(tick - pe.FireTick) <= 2) pe.DidHit = true;
+                    if (pe.TargetSteamId == 0)
+                    {
+                        pe.TargetSteamId = victim.SteamID;
+                        pe.TargetName = victim.PlayerName ?? victim.SteamID.ToString();
+                        var vp = victim.PlayerPawn?.Origin ?? default;
+                        pe.TargetX = vp.X;
+                        pe.TargetY = vp.Y;
+                    }
+                }
+                else if (victim is not null && pe.SteamId == victim.SteamID && Math.Abs(tick - pe.FireTick) <= 48 && attacker.TeamNum != victim.TeamNum)
+                {
+                    // Shooter was actively taking fire from an enemy -> real combat exchange
+                    pe.IsConfirmed = true;
+                    if (pe.TargetSteamId == 0)
+                    {
+                        pe.TargetSteamId = sid;
+                        pe.TargetName = attacker.PlayerName ?? sid.ToString();
+                        var ap = attacker.PlayerPawn?.Origin ?? default;
+                        pe.TargetX = ap.X;
+                        pe.TargetY = ap.Y;
+                    }
+                }
+            }
+
+            // Compute Time-to-Damage (TTD) from sight window when damaging an enemy with a firearm
+            if (victim is not null && victim.SteamID != 0 && victim.TeamNum != attacker.TeamNum &&
+                WeaponMetadata.IsTrackableFirearm(e.Weapon))
+            {
+                var key = (sid, victim.SteamID);
+                if (sightWindows.TryGetValue(key, out var win) && (tick - win.LastTick) <= 32)
+                {
+                    double ttdMs = (tick - win.FirstTick) * (1000.0 / 64.0);
+                    if (ttdMs is >= 100.0 and <= 1500.0)
+                    {
+                        if (!ttdSamplesByPlayer.TryGetValue(sid, out var list))
+                        {
+                            list = new List<double>();
+                            ttdSamplesByPlayer[sid] = list;
+                        }
+                        list.Add(ttdMs);
+                    }
+                    sightWindows.Remove(key); // Count only first damage in this engagement
+                }
+            }
+        };
+
+        demo.Source1GameEvents.PlayerDeath += e =>
+        {
+            SampleAllPlayers();
+
+            var victim = e.Player;
+            var attacker = e.Attacker;
+            if (victim is null || victim.SteamID == 0) return;
+
+            bool isOpening = !openingDuelRecordedThisRound;
+            openingDuelRecordedThisRound = true;
+
+            ulong victimSid = victim.SteamID;
+            ulong attackerSid = attacker?.SteamID ?? 0;
+
+            playerDeaths[victimSid] = playerDeaths.GetValueOrDefault(victimSid) + 1;
+            if (attackerSid != 0 && attackerSid != victimSid)
+                playerKills[attackerSid] = playerKills.GetValueOrDefault(attackerSid) + 1;
+
+            var vPos = victim.PlayerPawn?.Origin ?? default;
+            var aPos = attacker?.PlayerPawn?.Origin ?? default;
+            int tick = demo.CurrentDemoTick.Value;
+            string weapon = WeaponMetadata.NormalizeWeaponName(e.Weapon);
+            int round = Math.Max(1, currentRound);
+
+            // Track trade kills (within 3.5s = 224 ticks of a teammate dying to this victim)
+            if (attacker is not null && attackerSid != 0 && attackerSid != victimSid)
+            {
+                bool wasTrade = recentDeathsThisRound.Any(rd =>
+                    rd.VictimTeam == attacker.TeamNum &&
+                    rd.KillerSid == victimSid &&
+                    (tick - rd.Tick) <= 224);
+
+                if (wasTrade)
+                    tradeKillCount[attackerSid] = tradeKillCount.GetValueOrDefault(attackerSid) + 1;
+                else
+                    untradedDeathCount[victimSid] = untradedDeathCount.GetValueOrDefault(victimSid) + 1;
+            }
+
+            // Record pre-death snapshotted unused utility value (Weapons is already empty on PlayerDeath)
+            int wasted = lastKnownUtilityValue.GetValueOrDefault(victimSid);
+            if (wasted > 0)
+                unusedUtilOnDeath[victimSid] = unusedUtilOnDeath.GetValueOrDefault(victimSid) + wasted;
+            lastKnownUtilityValue[victimSid] = 0;
+
+            recentDeathsThisRound.Add((tick, victimSid, attackerSid, victim.TeamNum));
+
+            // Emit Kill timeline event for live replay log
+            string killerName = attacker?.PlayerName ?? "World";
+            string victimName = victim.PlayerName ?? victimSid.ToString();
+            timelineEvents.Add(new MatchTimelineEvent
+            {
+                Round = round,
+                Tick = tick,
+                EventType = MatchEventType.Kill,
+                ActorSteamId = attackerSid,
+                ActorName = killerName,
+                TargetSteamId = victimSid,
+                TargetName = victimName,
+                Weapon = weapon,
+                PosX = aPos.X,
+                PosY = aPos.Y,
+                TargetX = vPos.X,
+                TargetY = vPos.Y,
+                WasHeadshot = e.Headshot,
+                IsOpeningDuel = isOpening,
+                Summary = $"{killerName} killed {victimName} with {WeaponMetadata.GetDisplayName(weapon)}{(e.Headshot ? " [HS]" : "")}{(isOpening ? " [OPENING]" : "")}"
+            });
+
+            // Record death perspective for victim
+            string victimSide = victim.TeamNum == 3 ? "CT" : "T";
+            allDuels.Add(new DuelEvent
+            {
+                Round = round,
+                Tick = tick,
+                MapName = mapName,
+                Side = victimSide,
+                IsOpeningDuel = isOpening,
+                Won = false,
+                PlayerSteamId = victimSid,
+                EnemySteamId = attackerSid,
+                Weapon = weapon,
+                PlayerX = vPos.X,
+                PlayerY = vPos.Y,
+                PlayerZ = vPos.Z,
+                EnemyX = aPos.X,
+                EnemyY = aPos.Y,
+                EnemyZ = aPos.Z,
+                LossStreak = victim.TeamNum == 3 ? ctLossStreak : tLossStreak
+            });
+
+            // Record kill perspective for attacker
+            if (attacker is not null && attackerSid != 0 && attackerSid != victimSid)
+            {
+                string attackerSide = attacker.TeamNum == 3 ? "CT" : "T";
+                allDuels.Add(new DuelEvent
+                {
+                    Round = round,
+                    Tick = tick,
+                    MapName = mapName,
+                    Side = attackerSide,
+                    IsOpeningDuel = isOpening,
+                    Won = true,
+                    PlayerSteamId = attackerSid,
+                    EnemySteamId = victimSid,
+                    Weapon = weapon,
+                    PlayerX = aPos.X,
+                    PlayerY = aPos.Y,
+                    PlayerZ = aPos.Z,
+                    EnemyX = vPos.X,
+                    EnemyY = vPos.Y,
+                    EnemyZ = vPos.Z,
+                    LossStreak = attacker.TeamNum == 3 ? ctLossStreak : tLossStreak
+                });
+            }
+        };
+
+        // Parse the demo stream tick-by-tick using DemoFile.Net reader
+        if (demoStream.CanSeek) demoStream.Position = 0;
+        var reader = DemoFileReader.Create(demo, demoStream);
+        await reader.StartReadingAsync(ct);
+
+        if (!string.IsNullOrWhiteSpace(demo.FileHeader?.MapName))
+            mapName = demo.FileHeader.MapName;
+
+        int tickCounter = 0;
+        int sampleStride = decodeVoiceInMemory ? 4 : 2;
+        while (await reader.MoveNextAsync(ct))
+        {
+            tickCounter++;
+            if (tickCounter % sampleStride == 0)
+                SampleAllPlayers();
+
+            if (progress is not null && tickCounter % 2000 == 0 && demoStream.CanSeek && demoStream.Length > 0)
+            {
+                progress.Report((double)demoStream.Position / demoStream.Length * 100.0);
+                if (decodeVoiceInMemory && tickCounter % 12000 == 0)
+                    await Task.Delay(1, ct);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(demo.ServerInfo?.MapName))
+            mapName = demo.ServerInfo.MapName;
+
+        FlushCurrentReplayRound(demo.CurrentDemoTick.Value);
+
+        // Flush remaining confirmed engagements
+        foreach (var pe in pendingEngagements)
+        {
+            if (!pe.IsConfirmed) continue;
+            if (pe.ShotIndex >= 0 && pe.ShotIndex < allShots.Count)
+                allShots[pe.ShotIndex] = allShots[pe.ShotIndex] with { IsFirstShotInDuel = true };
+            if (pe.HasFlick)
+            {
+                allFlicks.Add(new FlickEvent
+                {
+                    Round = pe.Round,
+                    Tick = pe.FireTick,
+                    SteamId = pe.SteamId,
+                    Weapon = pe.Weapon,
+                    YawDelta100ms = pe.YawDelta100ms,
+                    PitchDelta100ms = pe.PitchDelta100ms,
+                    OvershootDeg = pe.OvershootDeg,
+                    MicroCorrectionDeg = 0,
+                    Classification = pe.Classification,
+                    DidHit = pe.DidHit,
+                    LossStreak = pe.LossStreak
+                });
+            }
+        }
+
+        // Backfill mapName on duels in case ServerInfo arrived after round 1
+        for (int i = 0; i < allDuels.Count; i++)
+        {
+            if (allDuels[i].MapName != mapName)
+                allDuels[i] = allDuels[i] with { MapName = mapName };
+        }
+
+        var players = playerNames
+            .Select(kvp => new ParsedPlayerInfo(
+                kvp.Key,
+                kvp.Value,
+                playerKills.GetValueOrDefault(kvp.Key),
+                playerDeaths.GetValueOrDefault(kvp.Key)))
+            .OrderByDescending(p => p.Kills)
+            .ToList();
+
+        // Pick target player: user's configured SteamID64 if present in match, else top fragger
+        ulong targetSteamId = preferredSteamId is > 0 && playerNames.ContainsKey(preferredSteamId.Value)
+            ? preferredSteamId.Value
+            : players.FirstOrDefault()?.SteamId ?? 0UL;
+
+        string targetName = targetSteamId != 0 && playerNames.TryGetValue(targetSteamId, out var tn)
+            ? tn
+            : "Unknown";
+
+        // Determine true Win/Loss/Draw relative to target player's final team
+        string matchResult = "Draw";
+        if (ctScore != tScore)
+        {
+            if (targetSteamId != 0 && playerLastTeam.TryGetValue(targetSteamId, out int team))
+            {
+                bool won = (team == 3 && ctScore > tScore) || (team == 2 && tScore > ctScore);
+                matchResult = won ? "Win" : "Loss";
+            }
+            else
+            {
+                matchResult = $"{ctScore}-{tScore}";
+            }
+        }
+
+        // Store events for ALL players in the demo so per-player detailed stats are available for everyone
+        string source = DetectMatchSource(sourceHint, demo.FileHeader?.ServerName);
+        progress?.Report(100.0);
+
+        return new ParsedMatchBundle
+        {
+            Match = new MatchRecord
+            {
+                FileHash = fileHash,
+                FilePath = sourceHint,
+                FileName = fileName,
+                MapName = mapName,
+                Source = source,
+                PlayedAt = playedAtUtc,
+                ParsedAt = DateTime.UtcNow,
+                TotalRounds = Math.Max(currentRound, ctScore + tScore),
+                TargetSteamId = targetSteamId,
+                TargetPlayerName = targetName,
+                ScoreCt = ctScore,
+                ScoreT = tScore,
+                MatchResult = matchResult,
+                IsSynthetic = false
+            },
+            Shots = allShots,
+            Flicks = allFlicks,
+            Duels = allDuels,
+            Players = players,
+            ReplayRounds = replayRounds,
+            TimelineEvents = timelineEvents,
+            ReplayUtilities = replayUtilities,
+            ReplayBlinds = replayBlinds,
+            ChatMessages = chatMessages,
+            VoiceSegments = voiceSegments,
+            RoundHabits = roundHabits
+        };
+    }
+
+    /// <summary>
+    /// Checks CS2's server-replicated EntitySpottedState bitmask to verify whether the observer
+    /// actually has line-of-sight to the enemy pawn (eliminates through-wall false positives).
+    /// </summary>
+    private static bool IsEnemyVisibleTo(CCSPlayerController observer, CCSPlayerPawn enemyPawn)
+    {
+        var spotted = enemyPawn.EntitySpottedState;
+        if (spotted is null) return false;
+
+        int slot = (int)observer.EntityIndex.Value - 1;
+        if (slot < 0 || slot >= 64) return false;
+
+        var mask = spotted.SpottedByMask;
+        int word = slot / 32;
+        if (word >= mask.Length) return false;
+
+        return (mask[word] & (1u << (slot % 32))) != 0;
+    }
+
+    private static CCSPlayerPawn? FindClosestVisibleEnemyInCone(
+        CsDemoParser demo,
+        CCSPlayerController shooter,
+        Vector shooterOrigin,
+        float shooterPitch,
+        float shooterYaw,
+        double maxConeDeg,
+        float maxDist,
+        int tick,
+        Dictionary<(ulong Observer, ulong Enemy), int> lastVisibleTick)
+    {
+        CCSPlayerPawn? best = null;
+        double bestAngle = maxConeDeg;
+        float maxDistSq = maxDist * maxDist;
+
+        foreach (var other in demo.Players)
+        {
+            if (other.SteamID == 0 || other.SteamID == shooter.SteamID) continue;
+            if (other.TeamNum == shooter.TeamNum) continue;
+
+            var pawn = other.PlayerPawn;
+            if (pawn is null || !pawn.IsAlive) continue;
+
+            // Require true server-side visibility now or within the last 16 ticks (~250ms peek grace)
+            bool visibleNow = IsEnemyVisibleTo(shooter, pawn);
+            bool visibleRecently = !visibleNow
+                && lastVisibleTick.TryGetValue((shooter.SteamID, other.SteamID), out int visTick)
+                && (tick - visTick) <= 16;
+
+            if (!visibleNow && !visibleRecently)
+                continue;
+
+            var targetOrigin = pawn.Origin;
+            float dx = targetOrigin.X - shooterOrigin.X;
+            float dyDist = targetOrigin.Y - shooterOrigin.Y;
+            float dz = targetOrigin.Z - shooterOrigin.Z;
+            if (dx * dx + dyDist * dyDist + dz * dz > maxDistSq)
+                continue;
+
+            var (idealPitch, idealYaw) = TickHistoryBuffer.ComputeIdealAngles(
+                shooterOrigin.X, shooterOrigin.Y, shooterOrigin.Z + 60f,
+                targetOrigin.X, targetOrigin.Y, targetOrigin.Z + 60f);
+
+            double dy = TickHistoryBuffer.NormalizeAngleDeg(shooterYaw - idealYaw);
+            double dp = TickHistoryBuffer.NormalizeAngleDeg(shooterPitch - idealPitch);
+            double angDist = Math.Sqrt(dy * dy + dp * dp);
+
+            if (angDist < bestAngle)
+            {
+                bestAngle = angDist;
+                best = pawn;
+            }
+        }
+
+        return best;
+    }
+
+    private static string DetectMatchSource(string path, string? serverName)
+    {
+        var combined = $"{path} {serverName}".ToLowerInvariant();
+        if (combined.Contains("faceit")) return "Faceit";
+        if (combined.Contains("valve") || combined.Contains("match730")) return "Premier";
+        if (combined.Contains("esea")) return "ESEA";
+        return "Local";
+    }
+}

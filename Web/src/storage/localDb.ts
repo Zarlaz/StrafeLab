@@ -187,11 +187,18 @@ export const localDb = {
   },
 
   async deleteMatch(id: number): Promise<void> {
+    const bundle = await this.getMatch(id);
     const db = await openDb();
-    const tx = db.transaction(['matches', 'bookmarks'], 'readwrite');
+    const tx = db.transaction(['matches', 'bookmarks', 'voiceBlobs'], 'readwrite');
     tx.objectStore('matches').delete(id);
     const bms = await txReq<MatchBookmark[]>(tx.objectStore('bookmarks').index('matchId').getAll(id));
     for (const bm of bms) tx.objectStore('bookmarks').delete(bm.id);
+    if (bundle) {
+      const vStore = tx.objectStore('voiceBlobs');
+      for (const seg of bundle.voiceSegments) {
+        vStore.delete(String(seg.id));
+      }
+    }
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);

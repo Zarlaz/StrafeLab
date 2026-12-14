@@ -157,9 +157,31 @@ public sealed class CsDemoAnalyzer
         int lastSampledTick = -1;
         int lastHeavySampleTick = -100;
         var aliveList = new List<CCSPlayerController>(12);
+        var utilClassCache = new Dictionary<string, (int Value, UtilityFlags Flag)>(32, StringComparer.Ordinal);
+        var lastUtilityFlags = new Dictionary<ulong, UtilityFlags>(16);
+
+        (int Value, UtilityFlags Flag) ClassifyUtility(string className)
+        {
+            if (utilClassCache.TryGetValue(className, out var cached))
+                return cached;
+            (int Value, UtilityFlags Flag) res =
+                className.Contains("Smoke", StringComparison.OrdinalIgnoreCase) ? (300, UtilityFlags.Smoke) :
+                className.Contains("Flash", StringComparison.OrdinalIgnoreCase) ? (200, UtilityFlags.Flash) :
+                className.Contains("HEGrenade", StringComparison.OrdinalIgnoreCase) ? (300, UtilityFlags.HeGrenade) :
+                className.Contains("Molotov", StringComparison.OrdinalIgnoreCase) ? (400, UtilityFlags.Molotov) :
+                className.Contains("Incendiary", StringComparison.OrdinalIgnoreCase) ? (500, UtilityFlags.Molotov) :
+                className.Contains("Decoy", StringComparison.OrdinalIgnoreCase) ? (50, UtilityFlags.None) :
+                className.Contains("C4", StringComparison.OrdinalIgnoreCase) ? (0, UtilityFlags.HasC4) :
+                (0, UtilityFlags.None);
+            utilClassCache[className] = res;
+            return res;
+        }
 
         void SampleAllPlayers()
         {
+            if (demo.GameRules?.WarmupPeriod == true)
+                return;
+
             int tick = demo.CurrentDemoTick.Value;
             if (tick == lastSampledTick)
                 return;
@@ -200,19 +222,29 @@ public sealed class CsDemoAnalyzer
                     if (controller.TeamNum is 2 or 3)
                         aliveList.Add(controller);
 
-                    // Snapshot carried utility value while alive (Weapons is cleared before PlayerDeath fires)
+                    // Single-pass utility value & replay flags snapshot (cached class-name lookup)
                     int utilVal = 0;
+                    UtilityFlags uFlags = UtilityFlags.None;
+                    int flashSeen = 0;
                     foreach (var w in pawn.Weapons)
                     {
-                        var cls = w.ServerClass.Name;
-                        if (cls.Contains("Smoke", StringComparison.OrdinalIgnoreCase)) utilVal += 300;
-                        else if (cls.Contains("Flash", StringComparison.OrdinalIgnoreCase)) utilVal += 200;
-                        else if (cls.Contains("HEGrenade", StringComparison.OrdinalIgnoreCase)) utilVal += 300;
-                        else if (cls.Contains("Molotov", StringComparison.OrdinalIgnoreCase)) utilVal += 400;
-                        else if (cls.Contains("Incendiary", StringComparison.OrdinalIgnoreCase)) utilVal += 500;
-                        else if (cls.Contains("Decoy", StringComparison.OrdinalIgnoreCase)) utilVal += 50;
+                        var (val, flg) = ClassifyUtility(w.ServerClass.Name);
+                        utilVal += val;
+                        if (flg == UtilityFlags.Flash)
+                        {
+                            flashSeen++;
+                            uFlags |= flashSeen == 1 ? UtilityFlags.Flash : UtilityFlags.Flash2;
+                        }
+                        else if (flg != UtilityFlags.None)
+                        {
+                            uFlags |= flg;
+                        }
                     }
+                    if (pawn.ItemServices?.HasDefuser == true)
+                        uFlags |= UtilityFlags.DefuseKit;
+
                     lastKnownUtilityValue[controller.SteamID] = utilVal;
+                    lastUtilityFlags[controller.SteamID] = uFlags;
                 }
             }
 
@@ -284,23 +316,7 @@ public sealed class CsDemoAnalyzer
                     if (alive && pawn is not null)
                     {
                         activeWeapon = WeaponMetadata.NormalizeEntityClassName(pawn.ActiveWeapon?.ServerClass.Name);
-                        int flashSeen = 0;
-                        foreach (var w in pawn.Weapons)
-                        {
-                            var cls = w.ServerClass.Name;
-                            if (cls.Contains("Smoke", StringComparison.OrdinalIgnoreCase)) uFlags |= UtilityFlags.Smoke;
-                            else if (cls.Contains("Flash", StringComparison.OrdinalIgnoreCase))
-                            {
-                                flashSeen++;
-                                uFlags |= flashSeen == 1 ? UtilityFlags.Flash : UtilityFlags.Flash2;
-                            }
-                            else if (cls.Contains("Molotov", StringComparison.OrdinalIgnoreCase) || cls.Contains("Incendiary", StringComparison.OrdinalIgnoreCase))
-                                uFlags |= UtilityFlags.Molotov;
-                            else if (cls.Contains("HEGrenade", StringComparison.OrdinalIgnoreCase)) uFlags |= UtilityFlags.HeGrenade;
-                            else if (cls.Contains("C4", StringComparison.OrdinalIgnoreCase)) uFlags |= UtilityFlags.HasC4;
-                        }
-                        if (pawn.ItemServices?.HasDefuser == true)
-                            uFlags |= UtilityFlags.DefuseKit;
+                        uFlags = lastUtilityFlags.GetValueOrDefault(controller.SteamID, UtilityFlags.None);
                     }
 
                     framePlayers.Add(new ReplayPlayerState(
@@ -560,38 +576,39 @@ public sealed class CsDemoAnalyzer
             if (e.Audio?.VoiceData is null || e.Audio.VoiceData.Length == 0)
                 return;
 
-            int tick = demo.CurrentDemoTick.Value;
             ulong speakerSid = e.Xuid;
-            var speakerCtrl = demo.Players.FirstOrDefault(p => p.SteamID == speakerSid);
-
             if (speakerSid == 0)
                 return;
 
-            string name = speakerCtrl?.PlayerName ?? playerNames.GetValueOrDefault(speakerSid, speakerSid.ToString());
-            byte side = (byte)(speakerCtrl?.TeamNum ?? playerLastTeam.GetValueOrDefault(speakerSid, 0));
-            var rawBytes = e.Audio.VoiceData.ToByteArray();
+            int tick = demo.CurrentDemoTick.Value;
+            string name = playerNames.GetValueOrDefault(speakerSid, speakerSid.ToString());
+            byte side = (byte)playerLastTeam.GetValueOrDefault(speakerSid, 0);
+            byte[]? rawBytes = decodeVoiceAudio ? e.Audio.VoiceData.ToByteArray() : null;
 
             if (activeVoiceBySpeaker.TryGetValue(speakerSid, out var existing))
             {
                 if (tick - existing.LastTick >= 64)
                 {
                     FinalizeVoiceSegment(speakerSid);
-                    activeVoiceBySpeaker[speakerSid] = (Math.Max(1, currentRound), tick, tick, name, side, new List<byte[]> { rawBytes });
+                    var pkts = rawBytes is not null ? new List<byte[]> { rawBytes } : new List<byte[]>(0);
+                    activeVoiceBySpeaker[speakerSid] = (Math.Max(1, currentRound), tick, tick, name, side, pkts);
                 }
                 else
                 {
-                    existing.Packets.Add(rawBytes);
+                    if (rawBytes is not null) existing.Packets.Add(rawBytes);
                     activeVoiceBySpeaker[speakerSid] = (existing.Round, existing.StartTick, tick, name, side, existing.Packets);
                 }
             }
             else
             {
-                activeVoiceBySpeaker[speakerSid] = (Math.Max(1, currentRound), tick, tick, name, side, new List<byte[]> { rawBytes });
+                var pkts = rawBytes is not null ? new List<byte[]> { rawBytes } : new List<byte[]>(0);
+                activeVoiceBySpeaker[speakerSid] = (Math.Max(1, currentRound), tick, tick, name, side, pkts);
             }
         };
 
         demo.Source1GameEvents.RoundStart += _ =>
         {
+            if (demo.GameRules?.WarmupPeriod == true) return;
             int tick = demo.CurrentDemoTick.Value;
             FlushCurrentReplayRound(tick);
             currentRound++;
@@ -617,6 +634,7 @@ public sealed class CsDemoAnalyzer
 
         demo.Source1GameEvents.RoundEnd += e =>
         {
+            if (demo.GameRules?.WarmupPeriod == true) return;
             int tick = demo.CurrentDemoTick.Value;
             // CS2 TeamNumber: 2 = T, 3 = CT
             string winnerLabel = "Draw";

@@ -309,9 +309,24 @@ export function computeScoreboard(bundles: StoredMatchBundle[], matchId?: number
   });
 
   rows.sort((a, b) => b.score - a.score);
-  if (rows.length > 0) {
-    rows[0].isMvp = true;
-    rows[0].mvpCount = matchId ? 1 : Math.max(1, Math.round(rows[0].matchesPlayed * 0.4));
+  if (matchId) {
+    if (rows.length > 0) {
+      rows[0].isMvp = true;
+      rows[0].mvpCount = 1;
+    }
+  } else if (subset.length > 0) {
+    const mvpCounts = new Map<string, number>();
+    for (const b of subset) {
+      const matchRows = computeScoreboard([b], b.id);
+      if (matchRows.length > 0) {
+        const winnerSid = matchRows[0].steamId;
+        mvpCounts.set(winnerSid, (mvpCounts.get(winnerSid) ?? 0) + 1);
+      }
+    }
+    for (const r of rows) {
+      r.mvpCount = mvpCounts.get(r.steamId) ?? 0;
+    }
+    if (rows.length > 0) rows[0].isMvp = true;
   }
   return rows;
 }

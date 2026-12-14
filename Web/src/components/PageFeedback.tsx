@@ -55,8 +55,8 @@ export function EmptyOnboarding({
       </div>
       <h2 className="mt-4 text-base font-bold text-white">No CS2 Demos Analyzed Yet</h2>
       <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
-        Drag and drop one or more <code className="rounded bg-slate-800 px-1 py-0.5 text-sky-300">.dem</code> files anywhere onto this window,
-        auto-watch your CS2 replays folder, or load synthetic sample matches to explore the studio.
+        Import one or more <code className="rounded bg-slate-800 px-1 py-0.5 text-sky-300">.dem</code> files locally in your browser (100% private, zero uploads),
+        scan your local CS2 replays folder, or load synthetic sample matches to explore StrafeLab.
       </p>
       <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
         {onImportClick && (
@@ -72,7 +72,7 @@ export function EmptyOnboarding({
             onClick={onOpenSettings}
             className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
           >
-            <FolderSearch className="h-3.5 w-3.5" /> Configure Auto-Watch
+            <FolderSearch className="h-3.5 w-3.5" /> Scan Replays Folder
           </button>
         )}
         {onLoadSample && (

@@ -59,30 +59,27 @@ public static partial class DemoWasmBridge
             decodeVoiceInMemory: true,
             decodeVoiceAudio: decodeVoiceAudio);
 
-        // Compact replay rounds for browser WASM/IndexedDB: 8Hz keyframes (smoothly interpolated at 60fps in canvas)
+        // Keep full 8Hz replay keyframes (already sampled every 8 ticks) with rounded coordinates for compact JSON + smooth 60fps canvas interpolation
         var compactRounds = new List<ReplayRoundData>(bundle.ReplayRounds.Count);
         foreach (var r in bundle.ReplayRounds)
         {
-            var compacted = new List<ReplayFrame>(r.Frames.Count / 4 + 2);
+            var compacted = new List<ReplayFrame>(r.Frames.Count);
             for (int i = 0; i < r.Frames.Count; i++)
             {
-                if (i == 0 || i == r.Frames.Count - 1 || i % 4 == 0)
+                var f = r.Frames[i];
+                var pls = new List<ReplayPlayerState>(f.Players.Count);
+                foreach (var p in f.Players)
                 {
-                    var f = r.Frames[i];
-                    var pls = new List<ReplayPlayerState>(f.Players.Count);
-                    foreach (var p in f.Players)
+                    pls.Add(p with
                     {
-                        pls.Add(p with
-                        {
-                            PosX = MathF.Round(p.PosX, 1),
-                            PosY = MathF.Round(p.PosY, 1),
-                            Yaw = MathF.Round(p.Yaw, 1)
-                        });
-                    }
-                    compacted.Add(new ReplayFrame(f.Tick, pls));
+                        PosX = MathF.Round(p.PosX, 1),
+                        PosY = MathF.Round(p.PosY, 1),
+                        Yaw = MathF.Round(p.Yaw, 1)
+                    });
                 }
+                compacted.Add(new ReplayFrame(f.Tick, pls));
             }
-            compactRounds.Add(r with { FrameIntervalTicks = 8, Frames = compacted });
+            compactRounds.Add(r with { Frames = compacted });
         }
 
         var compactBundle = bundle with { ReplayRounds = compactRounds };

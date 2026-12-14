@@ -56,8 +56,10 @@ export default function PlayersPage({ refreshKey, initialMatchId, onSelectPlayer
   const sorted = [...rows]
     .filter((r) => !search.trim() || r.playerName.toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a, b) => Number(b[sortBy]) - Number(a[sortBy]));
-  const pA = sorted[cmpA] ?? sorted[0];
-  const pB = sorted[cmpB] ?? sorted[1];
+  const safeIdxA = sorted.length > 0 ? Math.min(cmpA, sorted.length - 1) : 0;
+  const safeIdxB = sorted.length > 1 ? Math.min(cmpB, sorted.length - 1) : 0;
+  const pA = sorted[safeIdxA];
+  const pB = sorted[safeIdxB];
   const selectedPlayer = sorted.find((p) => p.steamId === selectedSteamId) ?? null;
 
   const radarData =

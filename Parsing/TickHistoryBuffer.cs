@@ -24,32 +24,30 @@ public readonly record struct PlayerTickSample(
 public sealed class TickHistoryBuffer
 {
     private const int Capacity = 32;
-    private readonly Dictionary<ulong, PlayerTickSample[]> _buffers = new();
-    private readonly Dictionary<ulong, int> _heads = new();
-    private readonly Dictionary<ulong, int> _counts = new();
 
-    public void Clear()
+    private sealed class PlayerRingBuffer
     {
-        _buffers.Clear();
-        _heads.Clear();
-        _counts.Clear();
+        public readonly PlayerTickSample[] Samples = new PlayerTickSample[Capacity];
+        public int Head;
+        public int Count;
     }
+
+    private readonly Dictionary<ulong, PlayerRingBuffer> _players = new(16);
+
+    public void Clear() => _players.Clear();
 
     public void Record(ulong steamId, in PlayerTickSample sample)
     {
-        if (!_buffers.TryGetValue(steamId, out var buf))
+        if (!_players.TryGetValue(steamId, out var ring))
         {
-            buf = new PlayerTickSample[Capacity];
-            _buffers[steamId] = buf;
-            _heads[steamId] = 0;
-            _counts[steamId] = 0;
+            ring = new PlayerRingBuffer();
+            _players[steamId] = ring;
         }
 
-        int head = _heads[steamId];
-        buf[head] = sample;
-        _heads[steamId] = (head + 1) % Capacity;
-        if (_counts[steamId] < Capacity)
-            _counts[steamId]++;
+        ring.Samples[ring.Head] = sample;
+        ring.Head = (ring.Head + 1) & (Capacity - 1);
+        if (ring.Count < Capacity)
+            ring.Count++;
     }
 
     /// <summary>
@@ -58,19 +56,17 @@ public sealed class TickHistoryBuffer
     public bool TryGetClosestSample(ulong steamId, int targetTick, int maxTickDelta, out PlayerTickSample best)
     {
         best = default;
-        if (!_buffers.TryGetValue(steamId, out var buf))
-            return false;
-
-        int count = _counts[steamId];
-        if (count == 0)
+        if (!_players.TryGetValue(steamId, out var ring) || ring.Count == 0)
             return false;
 
         int bestDelta = int.MaxValue;
         bool found = false;
+        var samples = ring.Samples;
+        int count = ring.Count;
 
         for (int i = 0; i < count; i++)
         {
-            var s = buf[i];
+            var s = samples[i];
             int delta = Math.Abs(s.Tick - targetTick);
             if (delta < bestDelta && delta <= maxTickDelta)
             {

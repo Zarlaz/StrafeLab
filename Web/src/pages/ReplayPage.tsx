@@ -1137,6 +1137,20 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
   const elapsedSec = roundData ? Math.max(0, (tick - roundData.startTick) / 64) : 0;
   const totalSec = roundData ? Math.max(0, (roundData.endTick - roundData.startTick) / 64) : 0;
 
+  if (matches.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center bg-slate-950 p-6">
+        <div className="max-w-md rounded-2xl border border-slate-800 bg-slate-900/70 p-6 text-center">
+          <div className="text-sm font-bold text-white">No Matches Ready for 2D Replay</div>
+          <p className="mt-1.5 text-xs text-slate-400">
+            Import a CS2 <code className="rounded bg-slate-800 px-1 py-0.5 text-sky-300">.dem</code> file or click{' '}
+            <b className="text-slate-200">Load Sample Data</b> in the sidebar to launch the 2D Replay Studio.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full flex-col gap-2 bg-slate-950 p-3">
       {/* ==================== TOP BAR: MATCH + CLICKABLE CT/T ROUND STRIP ==================== */}

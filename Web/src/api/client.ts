@@ -467,8 +467,23 @@ function parseDemoInWorker(
 
     const jobId = workerJobSeq++;
     const worker = wasmWorker;
+    let bootTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      cleanup();
+      worker.terminate();
+      wasmWorker = null;
+      workerDisabled = true;
+      reject(new Error('WORKER_UNAVAILABLE'));
+    }, 20000);
+
+    const clearBootTimer = () => {
+      if (bootTimer !== null) {
+        clearTimeout(bootTimer);
+        bootTimer = null;
+      }
+    };
 
     const cleanup = () => {
+      clearBootTimer();
       worker.removeEventListener('message', onMessage);
       worker.removeEventListener('error', onError);
     };
@@ -477,8 +492,10 @@ function parseDemoInWorker(
       const data = ev.data;
       if (!data || data.id !== jobId) return;
       if (data.type === 'progress') {
+        clearBootTimer();
         emitProgress(data.fileName || fileName, data.pct, `Parsing in background worker (${Number(data.pct).toFixed(2)}%)`);
       } else if (data.type === 'stage') {
+        if (Number(data.pct) >= 10) clearBootTimer();
         emitProgress(data.fileName || fileName, data.pct, data.stage);
       } else if (data.type === 'result') {
         cleanup();

@@ -1,5 +1,9 @@
 /// <reference lib="webworker" />
 
+// Tell .NET 10's dotnet.js that this is a standalone Web Worker ("sidecar"),
+// NOT an Emscripten pthread worker waiting on __mono_message__ preload from main thread.
+(globalThis as any).dotnetSidecar = true;
+
 interface ParseRequest {
   type: 'parse';
   id: number;
@@ -43,7 +47,7 @@ async function ensureBridge(dotnetUrl: string) {
   return bridgePromise;
 }
 
-self.onmessage = async (ev: MessageEvent<ParseRequest>) => {
+self.addEventListener('message', async (ev: MessageEvent<ParseRequest>) => {
   const msg = ev.data;
   if (!msg || msg.type !== 'parse') return;
 
@@ -70,4 +74,4 @@ self.onmessage = async (ev: MessageEvent<ParseRequest>) => {
       message: e?.message || String(e) || 'WASM worker parse failed'
     });
   }
-};
+});

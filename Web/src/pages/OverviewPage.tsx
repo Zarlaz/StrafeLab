@@ -98,41 +98,47 @@ export default function OverviewPage({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
         <KpiCard
           title="ADR"
+          tooltip="Average Damage per Round across all rounds played. 85+ is elite impact."
           value={adrVal.toFixed(2)}
-          sub={`${(m.kdRatio ?? 0).toFixed(2)} K/D • ${(m.headshotPct ?? 0).toFixed(2)}% HS`}
+          sub={`${(m.kdRatio ?? 0).toFixed(2)} KD (${m.totalKills ?? 0}/${m.totalDeaths ?? 0}) • ${(m.headshotPct ?? 0).toFixed(1)}% HS (${m.headshotHits ?? 0}/${m.totalHits ?? 0})`}
           accent="text-sky-400"
           badge={adrVal >= 85 ? ['Elite', 'emerald'] : adrVal >= 72 ? ['Solid', 'sky'] : ['Low', 'amber']}
         />
         <KpiCard
           title="KAST %"
+          tooltip="Percentage of rounds where you got a Kill, Assist, Survived, or were Traded."
           value={`${kastVal.toFixed(2)}%`}
-          sub="Kill/Assist/Survive/Trade"
+          sub={`${m.kastRounds ?? 0}/${m.totalRounds ?? 0} rounds`}
           accent="text-cyan-300"
           badge={kastVal >= 74 ? ['Strong', 'emerald'] : kastVal >= 66 ? ['Avg', 'sky'] : ['Isolated', 'amber']}
         />
         <KpiCard
           title="Counter-Strafe"
+          tooltip="First-bullet duels fired at <= 34% of weapon max movement speed (fully accurate)."
           value={`${csVal.toFixed(2)}%`}
-          sub={`${m.totalFirstShots ?? 0} first-shot duels`}
+          sub={`${m.accurateFirstShots ?? 0}/${m.totalFirstShots ?? 0} first shots`}
           accent="text-emerald-400"
           badge={csVal >= 82 ? ['Crisp', 'emerald'] : csVal >= 70 ? ['Solid', 'sky'] : ['Moving', 'amber']}
         />
         <KpiCard
           title="Entry Winrate"
+          tooltip="Win percentage in the first kill/death duel of a round (opening duel)."
           value={`${openVal.toFixed(2)}%`}
-          sub={`${m.openingDuelsTotal ?? 0} opening duels`}
+          sub={`${m.openingDuelWins ?? 0}/${m.openingDuelsTotal ?? 0} opening duels`}
           accent="text-violet-400"
           badge={openVal >= 55 ? ['Impact', 'emerald'] : openVal >= 47 ? ['Even', 'sky'] : ['Leak', 'amber']}
         />
         <KpiCard
           title="Overflick Rate"
+          tooltip="Share of flicks where your crosshair overshot the target past optimal angle."
           value={`${overVal.toFixed(2)}%`}
-          sub={`Avg ${(m.avgOvershootDeg ?? 0).toFixed(2)}° overshoot`}
+          sub={`${m.overflickCount ?? 0}/${m.flickTotal ?? 0} flicks • ${(m.avgOvershootDeg ?? 0).toFixed(1)}° avg`}
           accent="text-amber-400"
           badge={overVal <= 22 ? ['Locked', 'emerald'] : overVal <= 33 ? ['Normal', 'sky'] : ['High', 'amber']}
         />
         <KpiCard
           title="Impact & Matches"
+          tooltip="Total matches analyzed, 3K+/ACE multikill rounds, and 1vX clutches won."
           value={`${m.totalMatches ?? 0}g`}
           sub={`${m.multiKills ?? 0} 3K+ • ${m.clutchesWon ?? 0} Clutches`}
           accent="text-rose-400"
@@ -266,9 +272,21 @@ export default function OverviewPage({
               Compares mechanics during normal rounds vs tilted rounds after losing 3+ straight.
             </p>
             <div className="mt-4 space-y-3">
-              <TiltRow label="Counter-Strafe" normal={tilt.normalCounterStrafePct} tilted={tilt.tiltedCounterStrafePct} />
+              <TiltRow
+                label="Counter-Strafe"
+                normal={tilt.normalCounterStrafePct}
+                tilted={tilt.tiltedCounterStrafePct}
+                sampleNormal={tilt.normalRoundsShots > 0 ? `${tilt.normalAccurateShots ?? 0}/${tilt.normalRoundsShots}` : undefined}
+                sampleTilted={tilt.tiltedRoundsShots > 0 ? `${tilt.tiltedAccurateShots ?? 0}/${tilt.tiltedRoundsShots}` : undefined}
+              />
               <TiltRow label="Overflick Rate" normal={tilt.normalOverflickPct} tilted={tilt.tiltedOverflickPct} invert />
-              <TiltRow label="Entry Winrate" normal={tilt.normalOpeningWinPct} tilted={tilt.tiltedOpeningWinPct} />
+              <TiltRow
+                label="Entry Winrate"
+                normal={tilt.normalOpeningWinPct}
+                tilted={tilt.tiltedOpeningWinPct}
+                sampleNormal={tilt.normalOpenTotal ? `${tilt.normalOpenWins ?? 0}/${tilt.normalOpenTotal}` : undefined}
+                sampleTilted={tilt.tiltedOpenTotal ? `${tilt.tiltedOpenWins ?? 0}/${tilt.tiltedOpenTotal}` : undefined}
+              />
             </div>
           </div>
           <div className={`mt-4 rounded-lg px-3 py-2 text-xs font-medium ${tiltDrop > 6 ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'}`}>
@@ -341,8 +359,13 @@ export default function OverviewPage({
                 {m.buyTierStats.map((bt) => (
                   <div key={bt.tier} className="rounded-lg bg-slate-950/70 p-2.5 text-xs">
                     <div className="text-[10.5px] font-semibold text-slate-300">{bt.tier}</div>
-                    <div className="mt-1 font-mono text-sm font-bold text-emerald-400">{bt.duelWinPct.toFixed(1)}% WR</div>
-                    <div className="text-[10px] text-slate-400">{bt.duels} duels • CS {bt.counterStrafePct.toFixed(0)}%</div>
+                    <div className="mt-1 font-mono text-sm font-bold text-emerald-400">
+                      {bt.duelWinPct.toFixed(1)}% WR{' '}
+                      <span className="text-[10px] font-normal text-slate-400">({bt.wins ?? 0}/{bt.duels})</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      CS {bt.counterStrafePct.toFixed(0)}% ({bt.accurateShots ?? 0}/{bt.shots ?? 0})
+                    </div>
                   </div>
                 ))}
               </div>
@@ -513,12 +536,14 @@ export default function OverviewPage({
 
 function KpiCard({
   title,
+  tooltip,
   value,
   sub,
   accent,
   badge
 }: {
   title: string;
+  tooltip?: string;
   value: string;
   sub: string;
   accent: string;
@@ -532,26 +557,47 @@ function KpiCard({
         : 'bg-amber-500/15 text-amber-300';
 
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5">
+    <div title={tooltip} className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 transition hover:border-slate-700">
       <div className="flex items-center justify-between gap-1">
-        <span className="truncate text-[11px] font-medium text-slate-400">{title}</span>
+        <span className="flex items-center gap-1 truncate text-[11px] font-medium text-slate-400">
+          {title}
+          {tooltip && <span className="cursor-help text-[9.5px] text-slate-500">ⓘ</span>}
+        </span>
         {badge && <span className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-bold ${badgeCls}`}>{badge[0]}</span>}
       </div>
       <div className={`mt-1 text-xl font-bold sm:text-2xl ${accent}`}>{value}</div>
-      <div className="mt-0.5 truncate text-[10.5px] text-slate-500">{sub}</div>
+      <div className="mt-0.5 truncate text-[10.5px] text-slate-400">{sub}</div>
     </div>
   );
 }
 
-function TiltRow({ label, normal, tilted, invert = false }: { label: string; normal: number; tilted: number; invert?: boolean }) {
+function TiltRow({
+  label,
+  normal,
+  tilted,
+  invert = false,
+  sampleNormal,
+  sampleTilted
+}: {
+  label: string;
+  normal: number;
+  tilted: number;
+  invert?: boolean;
+  sampleNormal?: string;
+  sampleTilted?: string;
+}) {
   const worse = invert ? tilted > normal + 2 : tilted < normal - 2;
   return (
     <div className="flex items-center justify-between text-xs">
       <span className="text-slate-300">{label}</span>
       <div className="font-mono">
-        <span className="text-slate-400">{normal.toFixed(2)}%</span>
+        <span className="text-slate-400">
+          {normal.toFixed(1)}%{sampleNormal ? <span className="ml-0.5 text-[10px] text-slate-500">({sampleNormal})</span> : null}
+        </span>
         <span className="mx-1.5 text-slate-600">→</span>
-        <span className={worse ? 'font-bold text-red-400' : 'font-bold text-emerald-400'}>{tilted.toFixed(2)}%</span>
+        <span className={worse ? 'font-bold text-red-400' : 'font-bold text-emerald-400'}>
+          {tilted.toFixed(1)}%{sampleTilted ? <span className="ml-0.5 text-[10px] opacity-75">({sampleTilted})</span> : null}
+        </span>
       </div>
     </div>
   );

@@ -6,6 +6,7 @@ import {
   Database,
   Flame,
   LayoutDashboard,
+  Layers,
   Loader2,
   Map as MapIcon,
   Menu,
@@ -23,6 +24,7 @@ import { DEMO_FILE_ACCEPT, isSupportedDemoFileName } from './utils/demoArchive';
 import { LoadingSkeleton } from './components/PageFeedback';
 
 const OverviewPage = lazy(() => import('./pages/OverviewPage'));
+const MatchesPage = lazy(() => import('./pages/MatchesPage'));
 const ReplayPage = lazy(() => import('./pages/ReplayPage'));
 const PlayersPage = lazy(() => import('./pages/PlayersPage'));
 const MechanicsPage = lazy(() => import('./pages/MechanicsPage'));
@@ -30,7 +32,7 @@ const HabitLabPage = lazy(() => import('./pages/HabitLabPage'));
 const RadarPage = lazy(() => import('./pages/RadarPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 
-export type NavTab = 'overview' | 'replay' | 'players' | 'mechanics' | 'habits' | 'radar' | 'settings';
+export type NavTab = 'overview' | 'matches' | 'replay' | 'players' | 'mechanics' | 'habits' | 'radar' | 'settings';
 
 export interface ReplayTarget {
   matchId: number;
@@ -47,7 +49,7 @@ interface QueueItem {
   detail?: string;
 }
 
-const VALID_TABS: NavTab[] = ['overview', 'replay', 'players', 'mechanics', 'habits', 'radar', 'settings'];
+const VALID_TABS: NavTab[] = ['overview', 'matches', 'replay', 'players', 'mechanics', 'habits', 'radar', 'settings'];
 
 function parseHashState(): {
   tab: NavTab;
@@ -123,6 +125,7 @@ function AppShell() {
   const [busy, setBusy] = useState(false);
   const [decodeVoiceAudio, setDecodeVoiceAudio] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [uploadQueue, setUploadQueue] = useState<QueueItem[]>([]);
@@ -331,6 +334,7 @@ function AppShell() {
 
   const navItems: { id: NavTab; label: string; shortLabel: string; icon: any }[] = [
     { id: 'overview', label: 'Overview', shortLabel: 'Overview', icon: LayoutDashboard },
+    { id: 'matches', label: 'Matches', shortLabel: 'Matches', icon: Layers },
     { id: 'replay', label: '2D Replay', shortLabel: 'Replay', icon: Play },
     { id: 'players', label: 'Squad & Players', shortLabel: 'Squad', icon: Users },
     { id: 'mechanics', label: 'Mechanics', shortLabel: 'Aim/CS', icon: Crosshair },
@@ -350,7 +354,7 @@ function AppShell() {
     return ordered.slice(0, 6);
   }, [players, primarySteamId]);
 
-  const showFilterBar = tab === 'overview' || tab === 'mechanics' || tab === 'habits' || tab === 'radar';
+  const showFilterBar = tab === 'overview' || tab === 'matches' || tab === 'mechanics' || tab === 'habits' || tab === 'radar';
 
   const sidebarActionBlock = (
     <div className="space-y-2 border-t border-slate-800/80 p-3">
@@ -579,12 +583,29 @@ function AppShell() {
       {/* Main Content */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {tab !== 'replay' && (
-          <header className="shrink-0 border-b border-slate-800/80 bg-slate-900/40 px-3.5 py-2.5 sm:px-6 sm:py-3">
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <h1 className="hidden text-lg font-semibold text-white lg:block">{currentTabTitle}</h1>
+          <header className="shrink-0 border-b border-slate-800/80 bg-slate-900/40 px-3.5 py-2 sm:px-6 sm:py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex w-full items-center justify-between lg:w-auto">
+                <h1 className="hidden text-lg font-semibold text-white lg:block">{currentTabTitle}</h1>
+                {showFilterBar && (
+                  <button
+                    onClick={() => setMobileFiltersOpen((v) => !v)}
+                    className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 lg:hidden"
+                  >
+                    <span>
+                      {steamId
+                        ? players.find((p) => p.steamId === steamId)?.name ?? 'Player'
+                        : 'All Squad'}
+                      {' • '}
+                      {timeframe === 'all' ? 'All Time' : timeframe}
+                    </span>
+                    <span className="text-sky-400">{mobileFiltersOpen ? '▲' : '▼'}</span>
+                  </button>
+                )}
+              </div>
 
               {showFilterBar && (
-                <div className="flex w-full flex-wrap items-center justify-between gap-2 lg:w-auto lg:justify-end">
+                <div className={`${mobileFiltersOpen ? 'flex' : 'hidden'} w-full flex-wrap items-center justify-between gap-2 lg:flex lg:w-auto lg:justify-end`}>
                   {/* Quick 1-Tap Squad / Teammate Switcher Pills */}
                   {quickSquad.length > 0 && (
                     <div className="flex max-w-full items-center gap-1 overflow-x-auto py-0.5">
@@ -661,6 +682,17 @@ function AppShell() {
               onOpenReplay={openReplay}
               onOpenScoreboard={openScoreboard}
               onSelectPlayer={(sid) => setSteamId(sid)}
+              onDataChanged={triggerRefresh}
+              onImportClick={() => fileInputRef.current?.click()}
+              onLoadSample={handleLoadSample}
+              onOpenSettings={() => setTab('settings')}
+            />
+          )}
+          {tab === 'matches' && (
+            <MatchesPage
+              steamId={steamId}
+              refreshKey={refreshKey}
+              onOpenReplay={openReplay}
               onDataChanged={triggerRefresh}
               onImportClick={() => fileInputRef.current?.click()}
               onLoadSample={handleLoadSample}

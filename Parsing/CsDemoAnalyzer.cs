@@ -221,7 +221,8 @@ public sealed class CsDemoAnalyzer
                 aliveList.Clear();
             }
 
-            bool captureReplayFrame = currentRound > 0 && (tick - lastReplayCaptureTick) >= ReplayFrameIntervalTicks;
+            int effectiveInterval = currentRound > 24 ? 12 : ReplayFrameIntervalTicks;
+            bool captureReplayFrame = currentRound > 0 && (tick - lastReplayCaptureTick) >= effectiveInterval;
             List<ReplayPlayerState>? framePlayers = null;
             if (captureReplayFrame)
             {

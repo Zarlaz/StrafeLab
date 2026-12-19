@@ -20,6 +20,7 @@ interface ParseRequest {
 let bridgePromise: Promise<any> | null = null;
 let activeJobId = 0;
 let activeDisplayFileName = '';
+let activeDemoBytes: Uint8Array | null = null;
 
 async function ensureBridge(dotnetUrl: string) {
   if (bridgePromise) return bridgePromise;
@@ -36,7 +37,14 @@ async function ensureBridge(dotnetUrl: string) {
         self.postMessage({ type: 'progress', id: activeJobId, fileName: activeDisplayFileName, pct });
       },
       // Already running off the main thread in a Web Worker — no UI yield needed
-      yieldToBrowser: () => Promise.resolve()
+      yieldToBrowser: () => Promise.resolve(),
+      // Streams 1MB slices from JS heap to C# JsChunkedStream so 300MB+ demos never
+      // need a contiguous allocation inside 32-bit WASM linear memory
+      readDemoChunk: (offset: number, length: number) => {
+        if (!activeDemoBytes || offset >= activeDemoBytes.length) return new Uint8Array(0);
+        const end = Math.min(activeDemoBytes.length, offset + length);
+        return activeDemoBytes.subarray(offset, end);
+      }
     });
 
     const config = getConfig();
@@ -84,16 +92,33 @@ self.addEventListener('message', async (ev: MessageEvent<ParseRequest>) => {
       stage: 'Parsing CS2 demo in background worker...'
     });
 
-    const json: string = await bridge.ParseDemoAsync(
-      bytes,
-      demoFileName,
-      msg.lastModified,
-      msg.preferredSteamId,
-      msg.decodeVoiceAudio
-    );
+    let json: string;
+    activeDemoBytes = bytes;
+    try {
+      if (typeof bridge.ParseDemoChunkedAsync === 'function') {
+        json = await bridge.ParseDemoChunkedAsync(
+          bytes.length,
+          demoFileName,
+          msg.lastModified,
+          msg.preferredSteamId,
+          msg.decodeVoiceAudio
+        );
+      } else {
+        json = await bridge.ParseDemoAsync(
+          bytes,
+          demoFileName,
+          msg.lastModified,
+          msg.preferredSteamId,
+          msg.decodeVoiceAudio
+        );
+      }
+    } finally {
+      activeDemoBytes = null;
+    }
 
     self.postMessage({ type: 'result', id: msg.id, json });
   } catch (e: any) {
+    activeDemoBytes = null;
     self.postMessage({
       type: 'error',
       id: msg.id,

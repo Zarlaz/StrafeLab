@@ -3,12 +3,15 @@ import {
   buildMatchSummary,
   computeHabits,
   computeHighlights,
+  computeMatchCards,
+  computeMultiMatchAnalytics,
   computeOverviewMetrics,
   computePersonalRecords,
   computeRadarDuels,
   computeScoreboard,
   computeSquadChemistry,
-  generateSyntheticSampleBundles
+  generateSyntheticSampleBundles,
+  normalizeRawBundle
 } from '../localAnalytics';
 import type { StoredMatchBundle } from '../localDb';
 import { isSupportedDemoFileName, normalizeDemoFileName } from '../../utils/demoArchive';
@@ -78,6 +81,48 @@ describe('StrafeLab Analytics Engine', () => {
     expect(Array.isArray(summary.debrief)).toBe(true);
     expect(Array.isArray(computeHighlights(bundles))).toBe(true);
     expect(computeSquadChemistry(bundles)).toHaveProperty('tradeDuos');
+  });
+  it('computes match cards, multi-match averages, and sample-size X/Y counts', () => {
+    const bundles = makeBundles();
+    const cards = computeMatchCards(bundles);
+    expect(cards.length).toBe(bundles.length);
+    expect(cards[0].totalRounds).toBeGreaterThan(0);
+
+    const multi = computeMultiMatchAnalytics(bundles, [1, 2]);
+    expect(multi.matchCount).toBe(2);
+    expect(multi.metrics.accurateFirstShots).toBeDefined();
+    expect(multi.metrics.totalFirstShots).toBeGreaterThan(0);
+    expect(multi.scoreboard.length).toBeGreaterThan(0);
+  });
+
+  it('unpacks compact tuple replay rounds from WASM cleanly', () => {
+    const { bundle } = normalizeRawBundle({
+      match: { mapName: 'de_mirage', scoreCt: 13, scoreT: 9, matchResult: 'Win' },
+      players: [],
+      replayRounds: [
+        {
+          round: 1,
+          startTick: 100,
+          endTick: 500,
+          steamIds: ['76561198000000001'],
+          names: ['Tester'],
+          weapons: ['', 'weapon_ak47'],
+          compactFrames: [{ tick: 100, p: [[0, 2, 10.5, 20.5, 5.0, 90, 100, 3, 1, 64]] }]
+        }
+      ]
+    });
+    expect(bundle.replayRounds[0].frames[0].players[0]).toMatchObject({
+      steamId: '76561198000000001',
+      name: 'Tester',
+      side: 2,
+      posX: 10.5,
+      posY: 20.5,
+      posZ: 5,
+      isAlive: true,
+      isFiring: true,
+      activeWeapon: 'weapon_ak47',
+      utilityMask: 64
+    });
   });
 });
 

@@ -7,7 +7,9 @@ import {
   computeHighlights,
   computeKnownPlayers,
   computeMapPool,
+  computeMatchCards,
   computeMatchTrends,
+  computeMultiMatchAnalytics,
   computeOverviewMetrics,
   computePersonalRecords,
   computeRadarDuels,
@@ -54,12 +56,18 @@ export interface ParsedPlayerInfo {
 export interface TiltComparison {
   normalRoundsShots: number;
   tiltedRoundsShots: number;
+  normalAccurateShots?: number;
+  tiltedAccurateShots?: number;
   normalCounterStrafePct: number;
   tiltedCounterStrafePct: number;
   normalOverflickPct: number;
   tiltedOverflickPct: number;
   normalOpeningWinPct: number;
   tiltedOpeningWinPct: number;
+  normalOpenWins?: number;
+  normalOpenTotal?: number;
+  tiltedOpenWins?: number;
+  tiltedOpenTotal?: number;
 }
 
 export interface SideSplitStats {
@@ -95,8 +103,32 @@ export interface RoundEconomyInfo {
 export interface BuyTierStat {
   tier: string;
   duels: number;
+  wins?: number;
   duelWinPct: number;
+  shots?: number;
+  accurateShots?: number;
   counterStrafePct: number;
+}
+
+export interface MatchCardSummary {
+  match: MatchRecord;
+  kills: number;
+  deaths: number;
+  assists: number;
+  adr: number;
+  kastPct: number;
+  kastRounds: number;
+  totalRounds: number;
+  kdRatio: number;
+  counterStrafePct: number;
+  accurateFirstShots: number;
+  totalFirstShots: number;
+  openingWins: number;
+  openingDuels: number;
+  openingWinPct: number;
+  mvpName: string;
+  playerCount: number;
+  playerNames: string[];
 }
 
 export interface PersonalRecordsSummary {
@@ -114,18 +146,28 @@ export interface PersonalRecordsSummary {
 export interface OverviewMetrics {
   totalMatches: number;
   totalFirstShots: number;
+  accurateFirstShots?: number;
   counterStrafeAccuracyPct: number;
   overflickPct: number;
+  overflickCount?: number;
+  flickTotal?: number;
   underflickPct: number;
   onTargetPct: number;
   avgOvershootDeg: number;
   avgPreAimErrorDeg?: number;
   openingDuelsTotal: number;
+  openingDuelWins?: number;
   openingDuelWinratePct: number;
   adr?: number;
   kastPct?: number;
+  kastRounds?: number;
+  totalRounds?: number;
   kdRatio?: number;
+  totalKills?: number;
+  totalDeaths?: number;
   headshotPct?: number;
+  headshotHits?: number;
+  totalHits?: number;
   clutchesWon?: number;
   multiKills?: number;
   sideSplit?: SideSplitStats;
@@ -498,6 +540,7 @@ export interface StatDefinition {
 type ProgressListener = (ev: ParseProgressEvent) => void;
 const progressListeners = new Set<ProgressListener>();
 let wasmBridgePromise: Promise<any> | null = null;
+let mainThreadDemoBytes: Uint8Array | null = null;
 let wasmWorker: Worker | null = null;
 let workerDisabled = false;
 let workerJobSeq = 1;
@@ -646,7 +689,12 @@ async function getWasmBridge() {
       reportProgress: (fileName: string, pct: number) => {
         emitProgress(fileName, pct, `Parsing in browser WASM (${pct.toFixed(2)}%)`);
       },
-      yieldToBrowser: () => yieldViaMessageChannel()
+      yieldToBrowser: () => yieldViaMessageChannel(),
+      readDemoChunk: (offset: number, length: number) => {
+        if (!mainThreadDemoBytes || offset >= mainThreadDemoBytes.length) return new Uint8Array(0);
+        const end = Math.min(mainThreadDemoBytes.length, offset + length);
+        return mainThreadDemoBytes.subarray(offset, end);
+      }
     });
 
     const config = getConfig();
@@ -682,6 +730,19 @@ export const api = {
   matches: async (): Promise<MatchRecord[]> => {
     const all = await localDb.getAllMatches();
     return all.map((b) => b.match);
+  },
+
+  matchCards: async (steamId?: string) => {
+    const all = await localDb.getAllMatches();
+    return {
+      cards: computeMatchCards(all, steamId),
+      players: computeKnownPlayers(all)
+    };
+  },
+
+  multiMatchAnalytics: async (matchIds: number[], steamId?: string) => {
+    const all = await localDb.getAllMatches();
+    return computeMultiMatchAnalytics(all, matchIds, steamId);
   },
 
   matchSummary: async (id: number): Promise<MatchSummaryResponse> => {
@@ -919,13 +980,28 @@ export const api = {
           emitProgress(file.name, 8, stage);
         });
         emitProgress(file.name, 10, 'Parsing CS2 demo...');
-        json = await bridge.ParseDemoAsync(
-          bytes,
-          demoFileName,
-          lastModified,
-          preferredSteamId || '',
-          decodeVoiceAudio
-        );
+        mainThreadDemoBytes = bytes;
+        try {
+          if (typeof bridge.ParseDemoChunkedAsync === 'function') {
+            json = await bridge.ParseDemoChunkedAsync(
+              bytes.length,
+              demoFileName,
+              lastModified,
+              preferredSteamId || '',
+              decodeVoiceAudio
+            );
+          } else {
+            json = await bridge.ParseDemoAsync(
+              bytes,
+              demoFileName,
+              lastModified,
+              preferredSteamId || '',
+              decodeVoiceAudio
+            );
+          }
+        } finally {
+          mainThreadDemoBytes = null;
+        }
       } else {
         throw workerErr;
       }

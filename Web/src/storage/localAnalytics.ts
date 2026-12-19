@@ -8,6 +8,7 @@ import type {
   HabitLabMetrics,
   MapPoolStat,
   MatchBookmark,
+  MatchCardSummary,
   MatchDebriefItem,
   MatchHighlight,
   MatchRecord,
@@ -132,7 +133,8 @@ export function computeOverviewMetrics(
     }
   }
   const hitShots = shots.filter((s) => s.didHit);
-  const hsPct = pct(hitShots.filter((s) => s.wasHeadshot).length, Math.max(1, hitShots.length));
+  const hsHits = hitShots.filter((s) => s.wasHeadshot).length;
+  const hsPct = pct(hsHits, Math.max(1, hitShots.length));
   const multiKills = computeHighlights(list, sid || undefined, 500).length;
 
   // Buy-tier splits (Pistol / Eco / Force / Full-Buy) when roundEconomies exist
@@ -169,26 +171,44 @@ export function computeOverviewMetrics(
       return {
         tier: t,
         duels: v.duels,
+        wins: v.wins,
         duelWinPct: pct(v.wins, v.duels),
+        shots: v.shots,
+        accurateShots: v.accShots,
         counterStrafePct: pct(v.accShots, v.shots)
       };
     });
 
+  const normAccShots = normShots.filter((s) => !s.isAbove34Pct).length;
+  const tiltAccShots = tiltShots.filter((s) => !s.isAbove34Pct).length;
+  const normOpenWins = normOpen.filter((d) => d.won).length;
+  const tiltOpenWins = tiltOpen.filter((d) => d.won).length;
+
   return {
     totalMatches: list.length,
     totalFirstShots: shots.length,
+    accurateFirstShots: accShots,
     counterStrafeAccuracyPct: pct(accShots, shots.length),
     overflickPct: pct(overflicks, flicks.length),
+    overflickCount: overflicks,
+    flickTotal: flicks.length,
     underflickPct: pct(underflicks, flicks.length),
     onTargetPct: pct(onTarget, flicks.length),
     avgOvershootDeg: avgOvershoot,
     avgPreAimErrorDeg,
     openingDuelsTotal: openingDuels.length,
+    openingDuelWins: openingWins,
     openingDuelWinratePct: pct(openingWins, openingDuels.length),
     adr: totalRnds > 0 ? totalDmg / totalRnds : 0,
     kastPct: pct(totalKastRnds, totalRnds),
+    kastRounds: totalKastRnds,
+    totalRounds: totalRnds,
     kdRatio: totalDeaths === 0 ? totalKills : totalKills / totalDeaths,
+    totalKills,
+    totalDeaths,
     headshotPct: hsPct,
+    headshotHits: hsHits,
+    totalHits: hitShots.length,
     clutchesWon,
     multiKills,
     sideSplit,
@@ -196,13 +216,92 @@ export function computeOverviewMetrics(
     tilt: {
       normalRoundsShots: normShots.length,
       tiltedRoundsShots: tiltShots.length,
-      normalCounterStrafePct: pct(normShots.filter((s) => !s.isAbove34Pct).length, normShots.length),
-      tiltedCounterStrafePct: pct(tiltShots.filter((s) => !s.isAbove34Pct).length, tiltShots.length),
+      normalAccurateShots: normAccShots,
+      tiltedAccurateShots: tiltAccShots,
+      normalCounterStrafePct: pct(normAccShots, normShots.length),
+      tiltedCounterStrafePct: pct(tiltAccShots, tiltShots.length),
       normalOverflickPct: pct(normFlicks.filter((f) => f.classification === 'Overflick').length, normFlicks.length),
       tiltedOverflickPct: pct(tiltFlicks.filter((f) => f.classification === 'Overflick').length, tiltFlicks.length),
-      normalOpeningWinPct: pct(normOpen.filter((d) => d.won).length, normOpen.length),
-      tiltedOpeningWinPct: pct(tiltOpen.filter((d) => d.won).length, tiltOpen.length)
+      normalOpeningWinPct: pct(normOpenWins, normOpen.length),
+      tiltedOpeningWinPct: pct(tiltOpenWins, tiltOpen.length),
+      normalOpenWins: normOpenWins,
+      normalOpenTotal: normOpen.length,
+      tiltedOpenWins: tiltOpenWins,
+      tiltedOpenTotal: tiltOpen.length
     }
+  };
+}
+
+export function computeMatchCards(bundles: StoredMatchBundle[], steamId?: string): MatchCardSummary[] {
+  const sid = steamId?.trim() || '';
+  return bundles.map((b) => {
+    const pList = sid ? b.players.filter((p) => p.steamId === sid) : b.players;
+    const targetPlayers = pList.length > 0 ? pList : b.players;
+    let kills = 0;
+    let deaths = 0;
+    let assists = 0;
+    let totalDamage = 0;
+    let kastRounds = 0;
+    let totalRounds = 0;
+    for (const p of targetPlayers) {
+      const r = p.roundsPlayed && p.roundsPlayed > 0 ? p.roundsPlayed : Math.max(1, b.match.totalRounds);
+      kills += p.kills;
+      deaths += p.deaths;
+      assists += p.assists ?? 0;
+      totalDamage += p.totalDamage && p.totalDamage > 0 ? p.totalDamage : Math.round(p.kills * 96 + r * 12);
+      kastRounds += p.kastRounds && p.kastRounds > 0 ? p.kastRounds : Math.min(r, Math.round(p.kills * 0.75 + Math.max(0, r - p.deaths) * 0.85));
+      totalRounds += r;
+    }
+
+    const shots = b.shots.filter((s) => !sid || s.steamId === sid);
+    const accShots = shots.filter((s) => !s.isAbove34Pct).length;
+    const open = b.duels.filter((d) => d.isOpeningDuel && (!sid || d.playerSteamId === sid));
+    const openWins = open.filter((d) => d.won).length;
+    const topPlayer = [...b.players].sort((a, c) => c.kills - a.kills)[0];
+
+    return {
+      match: b.match,
+      kills,
+      deaths,
+      assists,
+      adr: totalRounds > 0 ? totalDamage / totalRounds : 0,
+      kastPct: pct(kastRounds, totalRounds),
+      kastRounds,
+      totalRounds,
+      kdRatio: deaths === 0 ? kills : kills / deaths,
+      counterStrafePct: pct(accShots, shots.length),
+      accurateFirstShots: accShots,
+      totalFirstShots: shots.length,
+      openingWins: openWins,
+      openingDuels: open.length,
+      openingWinPct: pct(openWins, open.length),
+      mvpName: topPlayer?.name ?? '',
+      playerCount: b.players.length,
+      playerNames: b.players.map((p) => p.name)
+    };
+  });
+}
+
+export function computeMultiMatchAnalytics(
+  bundles: StoredMatchBundle[],
+  matchIds: number[],
+  steamId?: string
+) {
+  const idSet = new Set(matchIds);
+  const selected = bundles.filter((b) => idSet.has(b.id));
+  const wins = selected.filter((b) => b.match.matchResult === 'Win').length;
+  const losses = selected.filter((b) => b.match.matchResult === 'Loss').length;
+  const draws = selected.length - wins - losses;
+
+  return {
+    matchCount: selected.length,
+    wins,
+    losses,
+    draws,
+    metrics: computeOverviewMetrics(selected, steamId, 'all'),
+    scoreboard: computeScoreboard(selected),
+    mapPool: computeMapPool(selected, steamId, 'all'),
+    players: computeKnownPlayers(selected)
   };
 }
 
@@ -1168,14 +1267,45 @@ export function normalizeRawBundle(raw: any): { bundle: Omit<StoredMatchBundle, 
         weapon: d.weapon ?? 'weapon_ak47',
         lossStreak: Number(d.lossStreak ?? 0)
       })),
-      // Zero-copy pass-through for pre-serialized camelCase replay frames from WASM
-      replayRounds: (raw.replayRounds ?? []).map((r: any) => ({
-        matchId: 0,
-        round: Number(r.round),
-        startTick: Number(r.startTick),
-        endTick: Number(r.endTick),
-        frames: r.frames ?? []
-      })),
+      // Support both compact tuple replay rounds (v2 low-RAM wire format) and legacy verbose frames
+      replayRounds: (raw.replayRounds ?? []).map((r: any) => {
+        if (Array.isArray(r.compactFrames)) {
+          const sids: string[] = r.steamIds ?? [];
+          const names: string[] = r.names ?? [];
+          const weapons: string[] = r.weapons ?? [];
+          const frames = r.compactFrames.map((cf: any) => ({
+            tick: Number(cf.tick),
+            players: (cf.p ?? []).map((t: number[]) => ({
+              steamId: sids[t[0]] ?? '0',
+              name: names[t[0]] ?? 'Player',
+              side: t[1] ?? 0,
+              posX: t[2] ?? 0,
+              posY: t[3] ?? 0,
+              posZ: t[4] ?? 0,
+              yaw: t[5] ?? 0,
+              health: t[6] ?? 0,
+              isAlive: ((t[7] ?? 0) & 1) !== 0,
+              isFiring: ((t[7] ?? 0) & 2) !== 0,
+              activeWeapon: weapons[t[8]] ?? '',
+              utilityMask: t[9] ?? 0
+            }))
+          }));
+          return {
+            matchId: 0,
+            round: Number(r.round),
+            startTick: Number(r.startTick),
+            endTick: Number(r.endTick),
+            frames
+          };
+        }
+        return {
+          matchId: 0,
+          round: Number(r.round),
+          startTick: Number(r.startTick),
+          endTick: Number(r.endTick),
+          frames: r.frames ?? []
+        };
+      }),
       timelineEvents: (raw.timelineEvents ?? []).map((ev: any, idx: number) => ({
         id: idx + 1,
         round: Number(ev.round),

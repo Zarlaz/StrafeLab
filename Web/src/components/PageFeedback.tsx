@@ -55,7 +55,8 @@ export function EmptyOnboarding({
       </div>
       <h2 className="mt-4 text-base font-bold text-white">No CS2 Demos Analyzed Yet</h2>
       <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
-        Import one or more <code className="rounded bg-slate-800 px-1 py-0.5 text-sky-300">.dem</code> files locally in your browser (100% private, zero uploads),
+        Import one or more <code className="rounded bg-slate-800 px-1 py-0.5 text-sky-300">.dem</code> or Faceit{' '}
+        <code className="rounded bg-slate-800 px-1 py-0.5 text-sky-300">.dem.zst</code> files locally in your browser (100% private, zero uploads),
         scan your local CS2 replays folder, or load synthetic sample matches to explore StrafeLab.
       </p>
       <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, FolderOpen, HardDrive, Save, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { api, ParsedPlayerInfo } from '../api/client';
+import { isSupportedDemoFileName, normalizeDemoFileName } from '../utils/demoArchive';
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
@@ -57,26 +58,28 @@ export default function SettingsPage({
 
   const dispatchFolderDemos = async (demFiles: File[]) => {
     if (demFiles.length === 0) {
-      setMsg('No .dem files found in the selected folder.');
+      setMsg('No .dem, .dem.zst, or .dem.gz files found in the selected folder.');
       return;
     }
     if (skipExisting) {
       const existing = await api.existingFileNames();
-      const fresh = demFiles.filter((f) => !existing.has(f.name.toLowerCase()));
+      const fresh = demFiles.filter(
+        (f) => !existing.has(f.name.toLowerCase()) && !existing.has(normalizeDemoFileName(f.name).toLowerCase())
+      );
       const skipped = demFiles.length - fresh.length;
       if (fresh.length === 0) {
-        setMsg(`All ${demFiles.length} .dem file(s) in that folder are already imported!`);
+        setMsg(`All ${demFiles.length} demo file(s) in that folder are already imported!`);
         return;
       }
       setMsg(
         skipped > 0
-          ? `Found ${demFiles.length} .dem file(s) — skipped ${skipped} already imported, parsing ${fresh.length} new in worker...`
-          : `Found ${fresh.length} new .dem file(s) — parsing in background worker...`
+          ? `Found ${demFiles.length} demo file(s) — skipped ${skipped} already imported, parsing ${fresh.length} new in worker...`
+          : `Found ${fresh.length} new demo file(s) — parsing in background worker...`
       );
       onImportDemos?.(fresh);
       return;
     }
-    setMsg(`Found ${demFiles.length} .dem file(s) — parsing in background worker...`);
+    setMsg(`Found ${demFiles.length} demo file(s) — parsing in background worker...`);
     onImportDemos?.(demFiles);
   };
 
@@ -88,7 +91,7 @@ export default function SettingsPage({
         const dirHandle = await w.showDirectoryPicker({ mode: 'read' });
         const demFiles: File[] = [];
         for await (const entry of dirHandle.values()) {
-          if (entry.kind === 'file' && entry.name.toLowerCase().endsWith('.dem')) {
+          if (entry.kind === 'file' && isSupportedDemoFileName(entry.name)) {
             demFiles.push(await entry.getFile());
           }
         }
@@ -186,7 +189,7 @@ export default function SettingsPage({
           className="hidden"
           onChange={(e) => {
             if (e.target.files?.length) {
-              const dems = Array.from(e.target.files).filter((f) => f.name.toLowerCase().endsWith('.dem'));
+              const dems = Array.from(e.target.files).filter((f) => isSupportedDemoFileName(f.name));
               void dispatchFolderDemos(dems);
             }
             e.target.value = '';

@@ -112,6 +112,7 @@ public sealed class CsDemoAnalyzer
         var voiceSegments = new List<MatchVoiceSegment>(128);
         var activeVoiceBySpeaker = new Dictionary<ulong, (int Round, int StartTick, int LastTick, string Name, byte Side, List<byte[]> Packets)>();
         var roundHabits = new List<PlayerRoundHabit>(512);
+        var roundEconomies = new List<RoundEconomyInfo>(32);
         var voiceDir = decodeVoiceInMemory
             ? string.Empty
             : Path.Combine(
@@ -691,9 +692,37 @@ public sealed class CsDemoAnalyzer
             });
         };
 
+        static string ClassifyTeamBuy(int roundNum, int teamEquip)
+        {
+            if (roundNum == 1 || roundNum == 13) return "Pistol";
+            if (teamEquip < 7500) return "Eco";
+            if (teamEquip < 17500) return "Force";
+            return "Full-Buy";
+        }
+
         demo.Source1GameEvents.RoundFreezeEnd += _ =>
         {
             isFreezeTime = false;
+            if (demo.GameRules?.WarmupPeriod == true || currentRound <= 0) return;
+            int ctEquip = 0;
+            int tEquip = 0;
+            foreach (var c in demo.Players)
+            {
+                var p = c.PlayerPawn;
+                if (p is null || !p.IsAlive) continue;
+                int eq = p.CurrentEquipmentValue;
+                if (c.TeamNum == 3) ctEquip += eq;
+                else if (c.TeamNum == 2) tEquip += eq;
+            }
+            if (ctEquip > 0 || tEquip > 0)
+            {
+                roundEconomies.Add(new RoundEconomyInfo(
+                    currentRound,
+                    ctEquip,
+                    tEquip,
+                    ClassifyTeamBuy(currentRound, ctEquip),
+                    ClassifyTeamBuy(currentRound, tEquip)));
+            }
         };
 
         demo.Source1GameEvents.RoundEnd += e =>
@@ -1515,7 +1544,8 @@ public sealed class CsDemoAnalyzer
             ReplayBlinds = replayBlinds,
             ChatMessages = chatMessages,
             VoiceSegments = voiceSegments,
-            RoundHabits = roundHabits
+            RoundHabits = roundHabits,
+            RoundEconomies = roundEconomies
         };
     }
 

@@ -1,5 +1,7 @@
 /// <reference lib="webworker" />
 
+import { extractDemoBytes } from '../utils/demoArchive';
+
 // Tell .NET 10's dotnet.js that this is a standalone Web Worker ("sidecar"),
 // NOT an Emscripten pthread worker waiting on __mono_message__ preload from main thread.
 (globalThis as any).dotnetSidecar = true;
@@ -8,8 +10,8 @@ interface ParseRequest {
   type: 'parse';
   id: number;
   dotnetUrl: string;
-  buffer: ArrayBuffer;
-  fileName: string;
+  file: File;
+  displayFileName: string;
   lastModified: number;
   preferredSteamId: string;
   decodeVoiceAudio: boolean;
@@ -17,6 +19,7 @@ interface ParseRequest {
 
 let bridgePromise: Promise<any> | null = null;
 let activeJobId = 0;
+let activeDisplayFileName = '';
 
 async function ensureBridge(dotnetUrl: string) {
   if (bridgePromise) return bridgePromise;
@@ -29,8 +32,8 @@ async function ensureBridge(dotnetUrl: string) {
       .create();
 
     setModuleImports('workerBridge', {
-      reportProgress: (fileName: string, pct: number) => {
-        self.postMessage({ type: 'progress', id: activeJobId, fileName, pct });
+      reportProgress: (_fileName: string, pct: number) => {
+        self.postMessage({ type: 'progress', id: activeJobId, fileName: activeDisplayFileName, pct });
       },
       // Already running off the main thread in a Web Worker — no UI yield needed
       yieldToBrowser: () => Promise.resolve()
@@ -52,15 +55,38 @@ self.addEventListener('message', async (ev: MessageEvent<ParseRequest>) => {
   if (!msg || msg.type !== 'parse') return;
 
   activeJobId = msg.id;
+  activeDisplayFileName = msg.displayFileName;
   try {
-    self.postMessage({ type: 'stage', id: msg.id, fileName: msg.fileName, pct: 6, stage: 'Loading .NET WASM worker...' });
+    self.postMessage({
+      type: 'stage',
+      id: msg.id,
+      fileName: msg.displayFileName,
+      pct: 5,
+      stage: 'Loading .NET WASM worker...'
+    });
     const bridge = await ensureBridge(msg.dotnetUrl);
-    self.postMessage({ type: 'stage', id: msg.id, fileName: msg.fileName, pct: 10, stage: 'Parsing CS2 demo in background worker...' });
 
-    const bytes = new Uint8Array(msg.buffer);
+    const { bytes, demoFileName } = await extractDemoBytes(msg.file, (stage) => {
+      self.postMessage({
+        type: 'stage',
+        id: msg.id,
+        fileName: msg.displayFileName,
+        pct: 8,
+        stage
+      });
+    });
+
+    self.postMessage({
+      type: 'stage',
+      id: msg.id,
+      fileName: msg.displayFileName,
+      pct: 10,
+      stage: 'Parsing CS2 demo in background worker...'
+    });
+
     const json: string = await bridge.ParseDemoAsync(
       bytes,
-      msg.fileName,
+      demoFileName,
       msg.lastModified,
       msg.preferredSteamId,
       msg.decodeVoiceAudio

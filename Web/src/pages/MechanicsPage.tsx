@@ -163,7 +163,21 @@ export default function MechanicsPage({ steamId, timeframe, refreshKey, onOpenRe
       {/* Overflick / Underflick Breakdown */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-          <h2 className="mb-1 text-sm font-semibold text-white">Flick Correction Profile</h2>
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-white">Flick Correction &amp; Pre-Aim Profile</h2>
+            <span
+              className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-bold ${
+                (m.avgPreAimErrorDeg ?? 0) <= 5
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : (m.avgPreAimErrorDeg ?? 0) <= 9
+                    ? 'bg-sky-500/15 text-sky-300'
+                    : 'bg-amber-500/15 text-amber-300'
+              }`}
+              title="Average crosshair angular adjustment in the 100ms before firing"
+            >
+              Pre-Aim: {(m.avgPreAimErrorDeg ?? 0).toFixed(2)}°
+            </span>
+          </div>
           <p className="mb-3 text-xs text-slate-400">
             Crosshair angle 100ms before shot vs shot tick • Avg overshoot: {(m.avgOvershootDeg ?? 0).toFixed(2)}°
           </p>

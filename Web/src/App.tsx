@@ -19,6 +19,7 @@ import {
   XCircle
 } from 'lucide-react';
 import { api, ParsedPlayerInfo } from './api/client';
+import { DEMO_FILE_ACCEPT, isSupportedDemoFileName } from './utils/demoArchive';
 import OverviewPage from './pages/OverviewPage';
 import ReplayPage from './pages/ReplayPage';
 import PlayersPage from './pages/PlayersPage';
@@ -226,9 +227,9 @@ function AppShell() {
 
   const handleUploadDemos = async (fileList: FileList | File[]) => {
     setMobileDrawerOpen(false);
-    const demFiles = Array.from(fileList).filter((f) => f.name.toLowerCase().endsWith('.dem'));
+    const demFiles = Array.from(fileList).filter((f) => isSupportedDemoFileName(f.name));
     if (demFiles.length === 0) {
-      setStatusMsg('Please select one or more .dem files.');
+      setStatusMsg('Please select one or more .dem, .dem.zst, or .dem.gz files.');
       return;
     }
 
@@ -344,10 +345,10 @@ function AppShell() {
         disabled={busy}
         onClick={() => fileInputRef.current?.click()}
         className="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-50"
-        title="Select one or multiple .dem files (or drag-and-drop onto the window)"
+        title="Select .dem, Faceit .dem.zst, or .dem.gz files (or drag-and-drop onto the window)"
       >
         <Upload className="h-3.5 w-3.5" />
-        Import .dem Files
+        Import .dem / .zst
       </button>
       <label
         className="flex cursor-pointer items-center gap-2 px-1 text-[11px] text-slate-400 hover:text-slate-200"
@@ -401,7 +402,7 @@ function AppShell() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".dem"
+        accept={DEMO_FILE_ACCEPT}
         multiple
         className="hidden"
         onChange={(e) => {
@@ -418,8 +419,8 @@ function AppShell() {
         >
           <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-sky-400 bg-slate-900/90 px-8 py-8 text-center shadow-2xl sm:px-12 sm:py-10">
             <Upload className="h-10 w-10 text-sky-400" />
-            <div className="text-base font-bold text-white sm:text-lg">Drop CS2 .dem Files Anywhere</div>
-            <div className="text-xs text-slate-400">Parsed 100% locally in your browser — zero uploads.</div>
+            <div className="text-base font-bold text-white sm:text-lg">Drop CS2 .dem / .dem.zst Files Anywhere</div>
+            <div className="text-xs text-slate-400">Auto-extracted &amp; parsed 100% locally in your browser — zero uploads.</div>
           </div>
         </div>
       )}

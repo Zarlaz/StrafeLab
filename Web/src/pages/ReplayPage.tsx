@@ -26,8 +26,10 @@ import {
   MousePointer,
   MoveUpRight,
   FolderOpen,
+  Square,
   Terminal,
-  Users
+  Users,
+  Video
 } from 'lucide-react';
 import {
   api,
@@ -48,6 +50,8 @@ import {
 } from '../api/client';
 import { useReplayAudio, VoiceSideFilter } from '../components/replay/useReplayAudio';
 import ReplayRosterStrip from '../components/replay/ReplayRosterStrip';
+import DuelInspectorCard from '../components/replay/DuelInspectorCard';
+import type { StoredFlick, StoredShot } from '../storage/localDb';
 
 type DrawTool = 'select' | 'brush' | 'arrow' | 'line' | 'circle' | 'eraser';
 type StrokeTool = Exclude<DrawTool, 'select'>;
@@ -86,6 +90,8 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
   const [blinds, setBlinds] = useState<ReplayBlindEvent[]>([]);
   const [chats, setChats] = useState<MatchChatMessage[]>([]);
   const [voices, setVoices] = useState<MatchVoiceSegment[]>([]);
+  const [roundShots, setRoundShots] = useState<StoredShot[]>([]);
+  const [roundFlicks, setRoundFlicks] = useState<StoredFlick[]>([]);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [speedIdx, setSpeedIdx] = useState(2);
@@ -97,6 +103,10 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
   // UI panels & layers
   const [rightTab, setRightTab] = useState<RightTab>('events');
   const [eventFilter, setEventFilter] = useState<string>('all');
+  const [liveSyncEvents, setLiveSyncEvents] = useState(true);
+  const [isRecording, setIsRecording] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
   const [theater, setTheater] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [showLayers, setShowLayers] = useState(false);
@@ -215,6 +225,8 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
       setBlinds(d.blinds);
       setChats(d.chats);
       setVoices(d.voices);
+      setRoundShots(d.shots ?? []);
+      setRoundFlicks(d.flicks ?? []);
       if (d.roundData) {
         const pending = pendingSeekTickRef.current;
         pendingSeekTickRef.current = null;
@@ -1154,6 +1166,57 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
     showToast('📷 Snapshot PNG downloaded');
   };
 
+  const toggleClipRecording = () => {
+    if (isRecording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setIsRecording(false);
+      return;
+    }
+    const c = canvasRef.current;
+    if (!c || typeof c.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+      showToast('Video recording is not supported in this browser.');
+      return;
+    }
+    try {
+      const stream = c.captureStream(30);
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : MediaRecorder.isTypeSupported('video/webm')
+          ? 'video/webm'
+          : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      recordedChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(recordedChunksRef.current, { type: mimeType || 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${mapMeta?.mapName ?? 'replay'}_R${currentRound ?? 1}_clip.webm`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        showToast('🎬 2D Replay clip (.webm) downloaded!');
+      };
+      recorder.start(250);
+      mediaRecorderRef.current = recorder;
+      setIsRecording(true);
+      if (!isPlaying) setIsPlaying(true);
+      showToast('● Recording 2D Replay clip... click Stop to save');
+    } catch (e: any) {
+      showToast(`Recording failed: ${e?.message || e}`);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+    };
+  }, []);
+
   const handleSaveStrat = async () => {
     if (!mapMeta || !stratName.trim() || strokes.length === 0) return;
     await api.saveStrat(mapMeta.mapName, stratName.trim(), 'Both', JSON.stringify(strokes));
@@ -1177,6 +1240,28 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
     if (eventFilter === 'utility') return events.filter((e) => e.eventType === 'Utility');
     return events;
   }, [events, eventFilter]);
+
+  const displayedEvents = useMemo(() => {
+    if (!liveSyncEvents) return filteredEvents;
+    return filteredEvents.filter((e) => e.tick <= tick).reverse();
+  }, [filteredEvents, liveSyncEvents, tick]);
+
+  const latestPassedEventId = useMemo(() => {
+    let bestId: number | null = null;
+    let bestTick = -Infinity;
+    for (const e of filteredEvents) {
+      if (e.tick <= tick && e.tick >= bestTick) {
+        bestTick = e.tick;
+        bestId = e.id;
+      }
+    }
+    return bestId;
+  }, [filteredEvents, tick]);
+
+  const displayedChats = useMemo(() => {
+    if (!liveSyncEvents) return chats;
+    return chats.filter((c) => c.tick <= tick).reverse();
+  }, [chats, liveSyncEvents, tick]);
 
   const filteredVoices = useMemo(() => {
     return voices.filter((v) =>
@@ -1330,6 +1415,18 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
               )}
               <div className="mx-0.5 h-4 w-px bg-slate-700" />
               <ToolBtn onClick={saveSnapshot} title="Download Snapshot PNG"><Camera className="h-3.5 w-3.5" /></ToolBtn>
+              <button
+                onClick={toggleClipRecording}
+                title={isRecording ? 'Stop & Save WebM Clip' : 'Record 2D Replay Clip (.webm)'}
+                className={`flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-semibold transition ${
+                  isRecording
+                    ? 'animate-pulse bg-red-500 text-white'
+                    : 'bg-slate-800/90 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                {isRecording ? <Square className="h-3 w-3 fill-current" /> : <Video className="h-3.5 w-3.5" />}
+                {isRecording && <span>REC</span>}
+              </button>
               <ToolBtn active={showStratsMenu} onClick={() => setShowStratsMenu((s) => !s)} title="Saved Strats for this Map"><FolderOpen className="h-3.5 w-3.5" /></ToolBtn>
               <ToolBtn onClick={() => addQuickBookmark()} title="Bookmark this Tick (B)"><Bookmark className="h-3.5 w-3.5" /></ToolBtn>
               <ToolBtn
@@ -1434,6 +1531,25 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
             </div>
           )}
 
+          {/* Head-to-Head Duel Inspector (when clicking a Kill or Engagement event) */}
+          {selectedEvent && (selectedEvent.eventType === 'Kill' || selectedEvent.eventType === 'Engagement') && (
+            <DuelInspectorCard
+              event={selectedEvent}
+              shots={roundShots}
+              flicks={roundFlicks}
+              blinds={blinds}
+              players={interpolatedPlayers}
+              onClose={() => setSelectedEvent(null)}
+              onCopyTick={(t) => {
+                const cmd = `demo_gototick ${t}`;
+                navigator.clipboard?.writeText(cmd).then(
+                  () => showToast(`Copied CS2 console: ${cmd}`),
+                  () => showToast(cmd)
+                );
+              }}
+            />
+          )}
+
           {/* Toast Notification */}
           {toast && (
             <div className="absolute left-1/2 top-14 -translate-x-1/2 rounded-full border border-emerald-500/60 bg-emerald-950/90 px-4 py-1 text-xs font-semibold text-emerald-200 shadow-lg">
@@ -1489,8 +1605,8 @@ DRAWING & TOOLS
                   <Users className="h-3 w-3" /> 5v5
                 </button>
                 {([
-                  ['events', `Events (${events.length})`],
-                  ['chat', `Chat (${chats.length})`],
+                  ['events', liveSyncEvents ? `Events (${displayedEvents.length}/${filteredEvents.length})` : `Events (${events.length})`],
+                  ['chat', liveSyncEvents ? `Chat (${displayedChats.length}/${chats.length})` : `Chat (${chats.length})`],
                   ['voice', `Voice (${voices.length})`],
                   ['bookmarks', `★ (${bookmarks.length})`]
                 ] as [RightTab, string][]).map(([id, label]) => (
@@ -1524,25 +1640,56 @@ DRAWING & TOOLS
               {/* Tab 1: Events */}
               {rightTab === 'events' && (
                 <>
-                  <select
-                    value={eventFilter}
-                    onChange={(e) => setEventFilter(e.target.value)}
-                    className="mb-2 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200"
-                  >
-                    <option value="all">All Events</option>
-                    <option value="kills">Kills Only</option>
-                    <option value="duels">Engagements</option>
-                    <option value="utility">Utility</option>
-                  </select>
+                  <div className="mb-2 flex items-center gap-1.5">
+                    <select
+                      value={eventFilter}
+                      onChange={(e) => setEventFilter(e.target.value)}
+                      className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
+                    >
+                      <option value="all">All Events</option>
+                      <option value="kills">Kills Only</option>
+                      <option value="duels">Engagements</option>
+                      <option value="utility">Utility</option>
+                    </select>
+                    <div
+                      className="flex shrink-0 rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-[10.5px] font-semibold"
+                      title="Live: show events as they occur on the seekbar. All: show entire round at once."
+                    >
+                      <button
+                        onClick={() => setLiveSyncEvents(true)}
+                        className={`rounded px-2 py-0.5 transition ${
+                          liveSyncEvents ? 'bg-emerald-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Live
+                      </button>
+                      <button
+                        onClick={() => setLiveSyncEvents(false)}
+                        className={`rounded px-2 py-0.5 transition ${
+                          !liveSyncEvents ? 'bg-sky-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        All
+                      </button>
+                    </div>
+                  </div>
                   <div className="flex-1 space-y-1 overflow-y-auto pr-1 text-xs">
-                    {filteredEvents.map((ev) => {
+                    {displayedEvents.map((ev, idx) => {
                       const sec = roundData ? Math.max(0, (ev.tick - roundData.startTick) / 64) : 0;
+                      const isLatest = liveSyncEvents ? idx === 0 : ev.id === latestPassedEventId;
+                      const isFuture = !liveSyncEvents && ev.tick > tick;
                       return (
                         <button
                           key={ev.id}
                           onClick={() => { setSelectedEvent(ev); setIsPlaying(false); seekTo(ev.tick); }}
                           className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition ${
-                            selectedEvent?.id === ev.id ? 'bg-sky-500/20 ring-1 ring-sky-500/50' : 'hover:bg-slate-800/70'
+                            selectedEvent?.id === ev.id
+                              ? 'bg-sky-500/20 ring-1 ring-sky-500/50'
+                              : isLatest
+                                ? 'bg-emerald-500/10 ring-1 ring-emerald-500/35 hover:bg-emerald-500/15'
+                                : isFuture
+                                  ? 'opacity-45 hover:bg-slate-800/60 hover:opacity-80'
+                                  : 'hover:bg-slate-800/70'
                           }`}
                         >
                           <span className="shrink-0 font-mono text-[11px] text-slate-400">
@@ -1555,42 +1702,88 @@ DRAWING & TOOLS
                           }`}>
                             {ev.eventType === 'Kill' ? 'KILL' : ev.eventType === 'Utility' ? 'UTIL' : ev.eventType === 'Engagement' ? 'DUEL' : 'RND'}
                           </span>
-                          <span className="text-slate-200">{ev.summary}</span>
+                          <div className="min-w-0 flex-1">
+                            <span className="text-slate-200">{ev.summary}</span>
+                            {isLatest && (
+                              <span className="ml-1.5 rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-bold uppercase text-emerald-300">
+                                Latest
+                              </span>
+                            )}
+                          </div>
                         </button>
                       );
                     })}
+                    {displayedEvents.length === 0 && (
+                      <div className="py-6 text-center text-[11px] text-slate-500">
+                        {liveSyncEvents
+                          ? 'Play or scrub forward — events will appear here live as they happen.'
+                          : 'No events matching this filter.'}
+                      </div>
+                    )}
                   </div>
                 </>
               )}
 
               {/* Tab 2: In-Game Chat */}
               {rightTab === 'chat' && (
-                <div className="flex-1 space-y-1.5 overflow-y-auto pr-1 text-xs">
-                  {chats.map((c) => {
-                    const sec = roundData ? Math.max(0, (c.tick - roundData.startTick) / 64) : 0;
-                    return (
+                <>
+                  <div className="mb-2 flex items-center justify-between text-[11px] text-slate-400">
+                    <span>{liveSyncEvents ? 'Synced to seekbar (newest first)' : 'Showing full round chat'}</span>
+                    <div className="flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-[10.5px] font-semibold">
                       <button
-                        key={c.id}
-                        onClick={() => { setIsPlaying(false); seekTo(c.tick); }}
-                        className="flex w-full items-start gap-2 rounded-lg bg-slate-950/60 px-2.5 py-2 text-left hover:bg-slate-800/80"
+                        onClick={() => setLiveSyncEvents(true)}
+                        className={`rounded px-2 py-0.5 transition ${
+                          liveSyncEvents ? 'bg-emerald-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                        }`}
                       >
-                        <span className="font-mono text-[11px] text-slate-500">
-                          {Math.floor(sec / 60)}:{String(Math.floor(sec % 60)).padStart(2, '0')}
-                        </span>
-                        <div>
-                          <span className="mr-1.5 rounded bg-slate-800 px-1 py-0.5 text-[10px] font-bold text-slate-400">
-                            {c.isTeamChat ? 'TEAM' : 'ALL'}
-                          </span>
-                          <span className={`font-semibold ${c.side === 3 ? 'text-sky-400' : 'text-amber-400'}`}>
-                            {c.senderName}:
-                          </span>{' '}
-                          <span className="text-slate-200">{c.message}</span>
-                        </div>
+                        Live
                       </button>
-                    );
-                  })}
-                  {chats.length === 0 && <div className="py-6 text-center text-slate-500">No text chat in this round.</div>}
-                </div>
+                      <button
+                        onClick={() => setLiveSyncEvents(false)}
+                        className={`rounded px-2 py-0.5 transition ${
+                          !liveSyncEvents ? 'bg-sky-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        All
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex-1 space-y-1.5 overflow-y-auto pr-1 text-xs">
+                    {displayedChats.map((c) => {
+                      const sec = roundData ? Math.max(0, (c.tick - roundData.startTick) / 64) : 0;
+                      const isFuture = !liveSyncEvents && c.tick > tick;
+                      return (
+                        <button
+                          key={c.id}
+                          onClick={() => { setIsPlaying(false); seekTo(c.tick); }}
+                          className={`flex w-full items-start gap-2 rounded-lg bg-slate-950/60 px-2.5 py-2 text-left hover:bg-slate-800/80 ${
+                            isFuture ? 'opacity-45' : ''
+                          }`}
+                        >
+                          <span className="font-mono text-[11px] text-slate-500">
+                            {Math.floor(sec / 60)}:{String(Math.floor(sec % 60)).padStart(2, '0')}
+                          </span>
+                          <div>
+                            <span className="mr-1.5 rounded bg-slate-800 px-1 py-0.5 text-[10px] font-bold text-slate-400">
+                              {c.isTeamChat ? 'TEAM' : 'ALL'}
+                            </span>
+                            <span className={`font-semibold ${c.side === 3 ? 'text-sky-400' : 'text-amber-400'}`}>
+                              {c.senderName}:
+                            </span>{' '}
+                            <span className="text-slate-200">{c.message}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                    {displayedChats.length === 0 && (
+                      <div className="py-6 text-center text-slate-500">
+                        {liveSyncEvents && chats.length > 0
+                          ? 'No chat messages up to this tick yet.'
+                          : 'No text chat in this round.'}
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
 
               {/* Tab 3: Voice Chat Comms (Team Filter + Per-Player Mute + Save .wav + Export Round Mix) */}

@@ -189,6 +189,13 @@ public sealed record PlayerDetailedStats
     public ScoreBreakdown Breakdown { get; init; } = new(0, "D", 0, 0, 0, 0, 0);
 }
 
+public sealed record RoundEconomyInfo(
+    int Round,
+    int CtEquipValue,
+    int TEquipValue,
+    string CtBuyType,
+    string TBuyType);
+
 public sealed record ParsedMatchBundle
 {
     public required MatchRecord Match { get; init; }
@@ -203,6 +210,7 @@ public sealed record ParsedMatchBundle
     public List<MatchChatMessage> ChatMessages { get; init; } = new();
     public List<MatchVoiceSegment> VoiceSegments { get; init; } = new();
     public List<PlayerRoundHabit> RoundHabits { get; init; } = new();
+    public List<RoundEconomyInfo> RoundEconomies { get; init; } = new();
 }
 
 public sealed record WeaponStatSummary

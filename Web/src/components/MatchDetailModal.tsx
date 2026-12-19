@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Bookmark, Check, Flame, Play, Terminal, Trophy, X } from 'lucide-react';
+import { Bookmark, Check, Download, Flame, Play, Terminal, Trophy, X } from 'lucide-react';
+import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis, CartesianGrid } from 'recharts';
 import { api, MatchSummaryResponse, PlayerDetailedStats, shortWeaponTag } from '../api/client';
+import { CHART_TOOLTIP_PROPS } from './chartTheme';
+import { downloadMatchCardPng } from '../utils/matchCardCanvas';
 import { ErrorBanner, LoadingSkeleton } from './PageFeedback';
 
 interface Props {
@@ -102,15 +105,24 @@ export default function MatchDetailModal({ matchId, onClose, onOpenReplay }: Pro
           </div>
           <div className="flex items-center gap-2">
             {data && (
-              <button
-                onClick={() => {
-                  onClose();
-                  onOpenReplay(matchId);
-                }}
-                className="flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
-              >
-                <Play className="h-3.5 w-3.5" /> 2D Replay
-              </button>
+              <>
+                <button
+                  onClick={() => downloadMatchCardPng(data)}
+                  className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                  title="Download shareable Discord Match Card PNG"
+                >
+                  <Download className="h-3.5 w-3.5 text-amber-400" /> Match Card
+                </button>
+                <button
+                  onClick={() => {
+                    onClose();
+                    onOpenReplay(matchId);
+                  }}
+                  className="flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+                >
+                  <Play className="h-3.5 w-3.5" /> 2D Replay
+                </button>
+              </>
             )}
             <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white">
               <X className="h-4 w-4" />
@@ -159,6 +171,35 @@ export default function MatchDetailModal({ matchId, onClose, onOpenReplay }: Pro
                   })}
                 </div>
               </div>
+
+              {/* Team Economy & Buy-Type Graph */}
+              {data.economies && data.economies.length > 0 && (
+                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-1 text-xs">
+                    <span className="font-semibold text-white">Team Equipment Value by Round</span>
+                    <span className="text-[11px] text-slate-400">CT (Blue) vs T (Amber) • Pistol / Eco / Force / Full-Buy</span>
+                  </div>
+                  <div className="h-40">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={data.economies}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                        <XAxis dataKey="round" tickFormatter={(r) => `R${r}`} tick={{ fill: '#94a3b8', fontSize: 10 }} />
+                        <YAxis tickFormatter={(v) => `$${Math.round(v / 1000)}k`} tick={{ fill: '#94a3b8', fontSize: 10 }} width={38} />
+                        <Tooltip
+                          {...CHART_TOOLTIP_PROPS}
+                          formatter={(value: any, name: any, props: any) => {
+                            const buy = name === 'CT Equip' ? props?.payload?.ctBuyType : props?.payload?.tBuyType;
+                            return [`$${Number(value).toLocaleString()} (${buy ?? ''})`, name];
+                          }}
+                          labelFormatter={(r) => `Round ${r}`}
+                        />
+                        <Line type="monotone" dataKey="ctEquipValue" name="CT Equip" stroke="#38bdf8" strokeWidth={2.2} dot={{ r: 2.5 }} />
+                        <Line type="monotone" dataKey="tEquipValue" name="T Equip" stroke="#f59e0b" strokeWidth={2.2} dot={{ r: 2.5 }} />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              )}
 
               {/* Match Scoreboard (Split by Team when available) */}
               {hasTeams ? (

@@ -11,11 +11,13 @@ import {
   computeOverviewMetrics,
   computeRadarDuels,
   computeScoreboard,
+  computeSquadChemistry,
   computeWeaponBreakdown,
   generateSyntheticSampleBundles,
   normalizeRawBundle
 } from '../storage/localAnalytics';
 import { mixRoundVoiceToWavBlob } from '../storage/voiceMixer';
+import { extractDemoBytes } from '../utils/demoArchive';
 
 export interface MatchRecord {
   id: number;
@@ -81,6 +83,14 @@ export interface CalloutZoneStat {
   openingDuels: number;
 }
 
+export interface RoundEconomyInfo {
+  round: number;
+  ctEquipValue: number;
+  tEquipValue: number;
+  ctBuyType: string;
+  tBuyType: string;
+}
+
 export interface OverviewMetrics {
   totalMatches: number;
   totalFirstShots: number;
@@ -89,6 +99,7 @@ export interface OverviewMetrics {
   underflickPct: number;
   onTargetPct: number;
   avgOvershootDeg: number;
+  avgPreAimErrorDeg?: number;
   openingDuelsTotal: number;
   openingDuelWinratePct: number;
   adr?: number;
@@ -215,6 +226,8 @@ export interface FlickEvent {
   round: number;
   tick: number;
   weapon: string;
+  yawDelta100ms?: number;
+  pitchDelta100ms?: number;
   preAngleErrorDeg?: number;
   shotAngleErrorDeg?: number;
   overshootDeg: number;
@@ -270,11 +283,24 @@ export interface DuelEvent {
   weapon: string;
 }
 
+export interface ChemistryPair {
+  playerA: string;
+  playerB: string;
+  count: number;
+  label: string;
+}
+
+export interface SquadChemistry {
+  tradeDuos: ChemistryPair[];
+  flashDuos: ChemistryPair[];
+}
+
 export interface MatchSummaryResponse {
   match: MatchRecord;
   map: MapMetadata;
   rounds: number[];
   winners: Record<string, number>;
+  economies?: RoundEconomyInfo[];
   scoreboard: PlayerDetailedStats[];
   highlights: MatchHighlight[];
   bookmarks: MatchBookmark[];
@@ -441,8 +467,7 @@ function resolveDotnetUrl(): string {
 }
 
 function parseDemoInWorker(
-  buffer: ArrayBuffer,
-  fileName: string,
+  file: File,
   lastModified: number,
   preferredSteamId: string,
   decodeVoiceAudio: boolean
@@ -473,7 +498,7 @@ function parseDemoInWorker(
       wasmWorker = null;
       workerDisabled = true;
       reject(new Error('WORKER_UNAVAILABLE'));
-    }, 20000);
+    }, 25000);
 
     const clearBootTimer = () => {
       if (bootTimer !== null) {
@@ -493,10 +518,10 @@ function parseDemoInWorker(
       if (!data || data.id !== jobId) return;
       if (data.type === 'progress') {
         clearBootTimer();
-        emitProgress(data.fileName || fileName, data.pct, `Parsing in background worker (${Number(data.pct).toFixed(2)}%)`);
+        emitProgress(data.fileName || file.name, data.pct, `Parsing in background worker (${Number(data.pct).toFixed(2)}%)`);
       } else if (data.type === 'stage') {
-        if (Number(data.pct) >= 10) clearBootTimer();
-        emitProgress(data.fileName || fileName, data.pct, data.stage);
+        if (Number(data.pct) >= 8) clearBootTimer();
+        emitProgress(data.fileName || file.name, data.pct, data.stage);
       } else if (data.type === 'result') {
         cleanup();
         resolve(data.json);
@@ -517,19 +542,16 @@ function parseDemoInWorker(
     worker.addEventListener('message', onMessage);
     worker.addEventListener('error', onError);
 
-    worker.postMessage(
-      {
-        type: 'parse',
-        id: jobId,
-        dotnetUrl: resolveDotnetUrl(),
-        buffer,
-        fileName,
-        lastModified,
-        preferredSteamId,
-        decodeVoiceAudio
-      },
-      [buffer]
-    );
+    worker.postMessage({
+      type: 'parse',
+      id: jobId,
+      dotnetUrl: resolveDotnetUrl(),
+      file,
+      displayFileName: file.name,
+      lastModified,
+      preferredSteamId,
+      decodeVoiceAudio
+    });
   });
 }
 
@@ -647,7 +669,8 @@ export const api = {
       tracked: computeKnownPlayers(bundles),
       matches: bundles.slice(0, 50).map((b) => b.match),
       matchId,
-      scoreboard: computeScoreboard(bundles, matchId)
+      scoreboard: computeScoreboard(bundles, matchId),
+      chemistry: computeSquadChemistry(bundles, matchId)
     };
   },
 
@@ -713,7 +736,7 @@ export const api = {
       localDb.getReplayRound(matchId, round)
     ]);
     if (!bundle) {
-      return { roundData: null, events: [], utilities: [], blinds: [], chats: [], voices: [] };
+      return { roundData: null, events: [], utilities: [], blinds: [], chats: [], voices: [], shots: [], flicks: [] };
     }
     return {
       roundData,
@@ -721,7 +744,9 @@ export const api = {
       utilities: bundle.replayUtilities.filter((u) => u.round === round),
       blinds: bundle.replayBlinds.filter((b) => b.round === round),
       chats: bundle.chatMessages.filter((c) => c.round === round),
-      voices: bundle.voiceSegments.filter((v) => v.round === round)
+      voices: bundle.voiceSegments.filter((v) => v.round === round),
+      shots: bundle.shots.filter((s) => s.round === round),
+      flicks: bundle.flicks.filter((f) => f.round === round)
     };
   },
 
@@ -816,24 +841,25 @@ export const api = {
 
   uploadDemo: async (file: File, decodeVoiceAudio = false) => {
     const preferredSteamId = await localDb.getSetting('PrimarySteamId');
-    emitProgress(file.name, 4, 'Reading .dem file...');
-    const arrayBuffer = await file.arrayBuffer();
     const lastModified = file.lastModified || Date.now();
+    emitProgress(file.name, 4, 'Preparing demo...');
 
     let json: string;
     try {
-      // Clone slice only if we might need a fallback; try zero-copy worker first
-      const workerCopy = arrayBuffer.slice(0);
-      json = await parseDemoInWorker(workerCopy, file.name, lastModified, preferredSteamId || '', decodeVoiceAudio);
+      // Pass File handle directly to worker (avoids doubling RAM on mobile!)
+      json = await parseDemoInWorker(file, lastModified, preferredSteamId || '', decodeVoiceAudio);
     } catch (workerErr: any) {
       // Fall back to main-thread WASM bridge if Web Worker is unavailable or blocked
       if (workerErr?.message === 'WORKER_UNAVAILABLE' || workerDisabled) {
         emitProgress(file.name, 6, 'Loading .NET WASM runtime...');
         const bridge = await getWasmBridge();
+        const { bytes, demoFileName } = await extractDemoBytes(file, (stage) => {
+          emitProgress(file.name, 8, stage);
+        });
         emitProgress(file.name, 10, 'Parsing CS2 demo...');
         json = await bridge.ParseDemoAsync(
-          new Uint8Array(arrayBuffer),
-          file.name,
+          bytes,
+          demoFileName,
           lastModified,
           preferredSteamId || '',
           decodeVoiceAudio

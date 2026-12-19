@@ -1,5 +1,6 @@
 import type {
   CalloutZoneStat,
+  ChemistryPair,
   DuelEvent,
   FlickEvent,
   HabitLabMetrics,
@@ -17,6 +18,7 @@ import type {
   SessionFatiguePoint,
   ShotEvent,
   SideSplitStats,
+  SquadChemistry,
   WarmupDrill,
   WeaponStatSummary
 } from '../api/client';
@@ -61,6 +63,17 @@ export function computeOverviewMetrics(
   const avgOvershoot =
     flicks.length > 0
       ? flicks.reduce((acc, f) => acc + Math.abs(f.overshootDeg ?? 0), 0) / flicks.length
+      : 0;
+  const preAimSamples = flicks
+    .map((f) => {
+      const y = f.yawDelta100ms ?? 0;
+      const p = f.pitchDelta100ms ?? 0;
+      return y !== 0 || p !== 0 ? Math.hypot(y, p) : Math.abs(f.overshootDeg ?? 0) * 1.45;
+    })
+    .filter((v) => v > 0);
+  const avgPreAimErrorDeg =
+    preAimSamples.length > 0
+      ? preAimSamples.reduce((a, b) => a + b, 0) / preAimSamples.length
       : 0;
 
   const openingDuels = duels.filter((d) => d.isOpeningDuel);
@@ -126,6 +139,7 @@ export function computeOverviewMetrics(
     underflickPct: pct(underflicks, flicks.length),
     onTargetPct: pct(onTarget, flicks.length),
     avgOvershootDeg: avgOvershoot,
+    avgPreAimErrorDeg,
     openingDuelsTotal: openingDuels.length,
     openingDuelWinratePct: pct(openingWins, openingDuels.length),
     adr: totalRnds > 0 ? totalDmg / totalRnds : 0,
@@ -256,8 +270,130 @@ export function computeHighlights(bundles: StoredMatchBundle[], steamId?: string
         });
       }
     }
+
+    // Detect 1vX clutches from round kills + team roster + round winner
+    const ctBase = b.players.filter((p) => p.finalTeam === 3).map((p) => p.steamId);
+    const tBase = b.players.filter((p) => p.finalTeam === 2).map((p) => p.steamId);
+    if (ctBase.length >= 3 && tBase.length >= 3) {
+      const nameBySid = new Map(b.players.map((p) => [p.steamId, p.name]));
+      const killsByRound = new Map<number, typeof b.timelineEvents>();
+      for (const ev of b.timelineEvents) {
+        if (ev.eventType !== 'Kill') continue;
+        if (!killsByRound.has(ev.round)) killsByRound.set(ev.round, []);
+        killsByRound.get(ev.round)!.push(ev);
+      }
+      for (const [round, rKills] of killsByRound.entries()) {
+        const winnerSide = b.roundWinners[String(round)] ?? 0;
+        if (winnerSide !== 2 && winnerSide !== 3) continue;
+        // Halftime side swap in MR12 (rounds <= 12 are opposite of finalTeam if match went past R12)
+        const wentSecondHalf = b.match.totalRounds > 12;
+        const swap = wentSecondHalf && round <= 12;
+        const aliveCt = new Set(swap ? tBase : ctBase);
+        const aliveT = new Set(swap ? ctBase : tBase);
+        const sortedKills = [...rKills].sort((a, b2) => a.tick - b2.tick);
+        let clutchSid = '';
+        let clutchVs = 0;
+        let clutchTick = 0;
+
+        for (const k of sortedKills) {
+          aliveCt.delete(k.targetSteamId);
+          aliveT.delete(k.targetSteamId);
+          if (!clutchSid) {
+            if (winnerSide === 3 && aliveCt.size === 1 && aliveT.size >= 1) {
+              clutchSid = Array.from(aliveCt)[0];
+              clutchVs = aliveT.size;
+              clutchTick = k.tick;
+            } else if (winnerSide === 2 && aliveT.size === 1 && aliveCt.size >= 1) {
+              clutchSid = Array.from(aliveT)[0];
+              clutchVs = aliveCt.size;
+              clutchTick = k.tick;
+            }
+          }
+        }
+        if (clutchSid && clutchVs >= 1 && (!sid || clutchSid === sid)) {
+          const dup = results.some((r) => r.matchId === b.id && r.round === round && r.playerSteamId === clutchSid);
+          if (!dup) {
+            results.push({
+              matchId: b.id,
+              mapDisplayName: b.match.mapDisplayName,
+              playedAtText: b.match.playedAtLocalText,
+              round,
+              firstKillTick: clutchTick,
+              playerSteamId: clutchSid,
+              playerName: nameBySid.get(clutchSid) ?? clutchSid,
+              kills: clutchVs,
+              tag: `1v${clutchVs}`
+            });
+          }
+        }
+      }
+    }
   }
   return results.sort((a, b) => b.kills - a.kills || b.matchId - a.matchId).slice(0, limit);
+}
+
+export function computeSquadChemistry(bundles: StoredMatchBundle[], matchId?: number): SquadChemistry {
+  const subset = matchId ? bundles.filter((b) => b.id === matchId) : bundles;
+  const tradeMap = new Map<string, ChemistryPair>();
+  const flashMap = new Map<string, ChemistryPair>();
+
+  for (const b of subset) {
+    const kills = b.timelineEvents
+      .filter((e) => e.eventType === 'Kill')
+      .sort((a, b2) => a.round - b2.round || a.tick - b2.tick);
+
+    for (let i = 0; i < kills.length; i++) {
+      const k = kills[i];
+      // Trade detection: k killed someone who killed k's teammate within 4s (256 ticks)
+      for (let j = i - 1; j >= 0; j--) {
+        const prev = kills[j];
+        if (prev.round !== k.round || k.tick - prev.tick > 256) break;
+        if (prev.actorSteamId === k.targetSteamId && prev.targetSteamId !== k.actorSteamId) {
+          const key = `${k.actorSteamId}->${prev.targetSteamId}`;
+          const cur = tradeMap.get(key);
+          if (cur) cur.count++;
+          else {
+            tradeMap.set(key, {
+              playerA: k.actorName,
+              playerB: prev.targetName,
+              count: 1,
+              label: `${k.actorName} traded ${prev.targetName}`
+            });
+          }
+          break;
+        }
+      }
+
+      // Flash-assist duo detection: victim was blinded by a teammate of the killer
+      const activeBlind = b.replayBlinds.find(
+        (bl) =>
+          bl.round === k.round &&
+          bl.victimSteamId === k.targetSteamId &&
+          k.tick >= bl.startTick &&
+          k.tick <= bl.endTick + 64 &&
+          bl.attackerSteamId !== k.actorSteamId &&
+          bl.attackerSteamId !== k.targetSteamId
+      );
+      if (activeBlind) {
+        const key = `${activeBlind.attackerSteamId}->${k.actorSteamId}`;
+        const cur = flashMap.get(key);
+        if (cur) cur.count++;
+        else {
+          flashMap.set(key, {
+            playerA: activeBlind.attackerName,
+            playerB: k.actorName,
+            count: 1,
+            label: `${activeBlind.attackerName} flashed for ${k.actorName}`
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    tradeDuos: Array.from(tradeMap.values()).sort((a, b) => b.count - a.count).slice(0, 6),
+    flashDuos: Array.from(flashMap.values()).sort((a, b) => b.count - a.count).slice(0, 6)
+  };
 }
 
 function scorePlayer(p: {
@@ -825,6 +961,8 @@ export function normalizeRawBundle(raw: any): { bundle: Omit<StoredMatchBundle, 
         tick: Number(f.tick ?? 0),
         steamId: String(f.steamId ?? '0'),
         weapon: f.weapon ?? 'weapon_ak47',
+        yawDelta100ms: Number(f.yawDelta100ms ?? 0),
+        pitchDelta100ms: Number(f.pitchDelta100ms ?? 0),
         overshootDeg: Number(f.overshootDeg ?? 0),
         microCorrectionDeg: Number(f.microCorrectionDeg ?? 0),
         classification: String(f.classification ?? 'OnTarget'),
@@ -927,6 +1065,13 @@ export function normalizeRawBundle(raw: any): { bundle: Omit<StoredMatchBundle, 
         tapCount: Number(h.tapEngagements ?? h.tapCount ?? 0),
         burstCount: Number(h.burstEngagements ?? h.burstCount ?? 0),
         sprayCount: Number(h.sprayEngagements ?? h.sprayCount ?? 0)
+      })),
+      roundEconomies: (raw.roundEconomies ?? []).map((ec: any) => ({
+        round: Number(ec.round ?? 1),
+        ctEquipValue: Number(ec.ctEquipValue ?? 0),
+        tEquipValue: Number(ec.tEquipValue ?? 0),
+        ctBuyType: String(ec.ctBuyType ?? 'Full-Buy'),
+        tBuyType: String(ec.tBuyType ?? 'Full-Buy')
       })),
       roundWinners
     },
@@ -1304,6 +1449,7 @@ export function buildMatchSummary(bundle: StoredMatchBundle, bookmarks: MatchBoo
     map: getMapMeta(bundle.match.mapName),
     rounds,
     winners: bundle.roundWinners,
+    economies: bundle.roundEconomies ?? [],
     scoreboard: computeScoreboard([bundle], bundle.id),
     highlights: computeHighlights([bundle], undefined, 25),
     bookmarks,

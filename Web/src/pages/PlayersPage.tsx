@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+﻿import { useEffect, useState } from 'react';
 import { Download, Filter, HelpCircle, Search, Trophy } from 'lucide-react';
 import {
   PolarAngleAxis,
@@ -9,7 +9,7 @@ import {
   ResponsiveContainer,
   Tooltip
 } from 'recharts';
-import { api, MatchRecord, PlayerDetailedStats, StatDefinition } from '../api/client';
+import { api, MatchRecord, PlayerDetailedStats, SquadChemistry, StatDefinition } from '../api/client';
 import { ErrorBanner, LoadingSkeleton } from '../components/PageFeedback';
 import { CHART_TOOLTIP_PROPS } from '../components/chartTheme';
 
@@ -23,6 +23,7 @@ export default function PlayersPage({ refreshKey, initialMatchId, onSelectPlayer
   const [matches, setMatches] = useState<MatchRecord[]>([]);
   const [matchId, setMatchId] = useState<number | undefined>(initialMatchId);
   const [rows, setRows] = useState<PlayerDetailedStats[] | null>(null);
+  const [chemistry, setChemistry] = useState<SquadChemistry>({ tradeDuos: [], flashDuos: [] });
   const [sortBy, setSortBy] = useState<keyof PlayerDetailedStats>('score');
   const [showGlossary, setShowGlossary] = useState(false);
   const [glossary, setGlossary] = useState<StatDefinition[]>([]);
@@ -43,6 +44,7 @@ export default function PlayersPage({ refreshKey, initialMatchId, onSelectPlayer
       .then((d) => {
         setMatches(d.matches);
         setRows(d.scoreboard);
+        setChemistry(d.chemistry ?? { tradeDuos: [], flashDuos: [] });
       })
       .catch((e) => setError(e?.message || 'Failed to load player scoreboard'));
   }, [matchId, refreshKey, reloadTick]);
@@ -362,6 +364,43 @@ export default function PlayersPage({ refreshKey, initialMatchId, onSelectPlayer
                   <Radar name={pB.playerName} dataKey="B" stroke="#f59e0b" fill="#f59e0b" fillOpacity={0.25} />
                 </RadarChart>
               </ResponsiveContainer>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Squad Chemistry: Trade Pairs & Flash-Assist Duos */}
+      {(chemistry.tradeDuos.length > 0 || chemistry.flashDuos.length > 0) && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+            <h2 className="text-sm font-semibold text-white">Top Trade Pairs</h2>
+            <p className="mb-3 text-[11px] text-slate-400">Teammates who consistently trade each other within 4 seconds</p>
+            <div className="space-y-1.5 text-xs">
+              {chemistry.tradeDuos.map((pair, idx) => (
+                <div key={idx} className="flex items-center justify-between rounded-lg bg-slate-950/70 px-3 py-2">
+                  <span className="text-slate-200">{pair.label}</span>
+                  <span className="rounded bg-emerald-500/20 px-2 py-0.5 font-mono font-bold text-emerald-300">
+                    {pair.count}×
+                  </span>
+                </div>
+              ))}
+              {chemistry.tradeDuos.length === 0 && <div className="text-slate-500">No trade pairs recorded yet.</div>}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+            <h2 className="text-sm font-semibold text-white">Top Flash-Assist Duos</h2>
+            <p className="mb-3 text-[11px] text-slate-400">Who sets up blinded kills for teammates most often</p>
+            <div className="space-y-1.5 text-xs">
+              {chemistry.flashDuos.map((pair, idx) => (
+                <div key={idx} className="flex items-center justify-between rounded-lg bg-slate-950/70 px-3 py-2">
+                  <span className="text-slate-200">{pair.label}</span>
+                  <span className="rounded bg-sky-500/20 px-2 py-0.5 font-mono font-bold text-sky-300">
+                    {pair.count}×
+                  </span>
+                </div>
+              ))}
+              {chemistry.flashDuos.length === 0 && <div className="text-slate-500">No flash-assist duos recorded yet.</div>}
             </div>
           </div>
         </div>

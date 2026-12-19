@@ -10,6 +10,7 @@ import type {
   ReplayBlindEvent,
   ReplayRoundData,
   ReplayUtilityEvent,
+  RoundEconomyInfo,
   SavedStrat,
   ShotEvent
 } from '../api/client';
@@ -63,6 +64,7 @@ export interface StoredMatchBundle {
   chatMessages: MatchChatMessage[];
   voiceSegments: MatchVoiceSegment[];
   roundHabits: PlayerRoundHabitRecord[];
+  roundEconomies?: RoundEconomyInfo[];
   roundWinners: Record<string, number>;
 }
 

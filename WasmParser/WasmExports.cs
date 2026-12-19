@@ -50,24 +50,32 @@ public static partial class DemoWasmBridge
             }
         });
 
-        await using var ms = new MemoryStream(demBytes, writable: false);
-        var bundle = await Analyzer.ParseStreamAsync(
-            ms,
-            fileName,
-            fileName,
-            playedAtUtc,
-            sid,
-            progress,
-            CancellationToken.None,
-            decodeVoiceInMemory: true,
-            decodeVoiceAudio: decodeVoiceAudio,
-            yieldCallback: static () =>
-            {
-                try { return YieldToBrowserAsync(); }
-                catch { return Task.CompletedTask; }
-            });
+        string json;
+        await using (var ms = new MemoryStream(demBytes, writable: false))
+        {
+            var bundle = await Analyzer.ParseStreamAsync(
+                ms,
+                fileName,
+                fileName,
+                playedAtUtc,
+                sid,
+                progress,
+                CancellationToken.None,
+                decodeVoiceInMemory: true,
+                decodeVoiceAudio: decodeVoiceAudio,
+                yieldCallback: static () =>
+                {
+                    try { return YieldToBrowserAsync(); }
+                    catch { return Task.CompletedTask; }
+                });
 
-        return JsonSerializer.Serialize(bundle, JsonCtx.ParsedMatchBundle);
+            json = JsonSerializer.Serialize(bundle, JsonCtx.ParsedMatchBundle);
+        }
+
+        // Release Large Object Heap buffers promptly (especially important for main-thread fallback)
+        demBytes = Array.Empty<byte>();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: false);
+        return json;
     }
 
     [JSExport]

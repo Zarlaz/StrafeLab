@@ -520,12 +520,19 @@ function parseDemoInWorker(
       return;
     }
 
+    // Always use a fresh Web Worker per demo so 32-bit .NET WASM linear memory
+    // (200MB-500MB+ per demo) is 100% reclaimed by the browser after each match,
+    // preventing "memory/index out of bounds" traps during multi-demo batch imports.
+    let worker: Worker;
     try {
-      if (!wasmWorker) {
-        wasmWorker = new Worker(new URL('../workers/wasmParserWorker.ts', import.meta.url), {
-          type: 'module'
-        });
+      if (wasmWorker) {
+        wasmWorker.terminate();
+        wasmWorker = null;
       }
+      worker = new Worker(new URL('../workers/wasmParserWorker.ts', import.meta.url), {
+        type: 'module'
+      });
+      wasmWorker = worker;
     } catch {
       workerDisabled = true;
       reject(new Error('WORKER_UNAVAILABLE'));
@@ -533,11 +540,8 @@ function parseDemoInWorker(
     }
 
     const jobId = workerJobSeq++;
-    const worker = wasmWorker;
     let bootTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
-      cleanup();
-      worker.terminate();
-      wasmWorker = null;
+      cleanup(true);
       workerDisabled = true;
       reject(new Error('WORKER_UNAVAILABLE'));
     }, 25000);
@@ -549,10 +553,14 @@ function parseDemoInWorker(
       }
     };
 
-    const cleanup = () => {
+    const cleanup = (terminateWorker: boolean) => {
       clearBootTimer();
       worker.removeEventListener('message', onMessage);
       worker.removeEventListener('error', onError);
+      if (terminateWorker) {
+        worker.terminate();
+        if (wasmWorker === worker) wasmWorker = null;
+      }
     };
 
     const onMessage = (ev: MessageEvent<any>) => {
@@ -565,18 +573,16 @@ function parseDemoInWorker(
         if (Number(data.pct) >= 8) clearBootTimer();
         emitProgress(data.fileName || file.name, data.pct, data.stage);
       } else if (data.type === 'result') {
-        cleanup();
+        cleanup(true);
         resolve(data.json);
       } else if (data.type === 'error') {
-        cleanup();
+        cleanup(true);
         reject(new Error(data.message || 'Worker parse failed'));
       }
     };
 
     const onError = (err: ErrorEvent) => {
-      cleanup();
-      worker.terminate();
-      wasmWorker = null;
+      cleanup(true);
       workerDisabled = true;
       reject(new Error(err.message || 'WORKER_UNAVAILABLE'));
     };

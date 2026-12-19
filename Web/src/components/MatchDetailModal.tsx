@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bookmark, Check, Download, Flame, Play, Terminal, Trophy, X } from 'lucide-react';
+import { Bookmark, Check, Download, Flame, Play, Share2, Terminal, Trophy, X } from 'lucide-react';
 import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis, CartesianGrid } from 'recharts';
 import { api, MatchSummaryResponse, PlayerDetailedStats, shortWeaponTag } from '../api/client';
 import { CHART_TOOLTIP_PROPS } from './chartTheme';
@@ -107,6 +107,13 @@ export default function MatchDetailModal({ matchId, onClose, onOpenReplay }: Pro
             {data && (
               <>
                 <button
+                  onClick={() => api.exportMatchShare(matchId, data.match.mapName)}
+                  className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                  title="Export single match (.strafelab.json) to share with teammates"
+                >
+                  <Share2 className="h-3.5 w-3.5 text-emerald-400" /> Share
+                </button>
+                <button
                   onClick={() => downloadMatchCardPng(data)}
                   className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
                   title="Download shareable Discord Match Card PNG"
@@ -171,6 +178,43 @@ export default function MatchDetailModal({ matchId, onClose, onOpenReplay }: Pro
                   })}
                 </div>
               </div>
+
+              {/* Auto Post-Match Coaching Debrief */}
+              {data.debrief && data.debrief.length > 0 && (
+                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                  <div className="mb-2 text-xs font-semibold text-white">Post-Match Coaching Debrief</div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {data.debrief.map((item, idx) => (
+                      <div
+                        key={idx}
+                        className={`flex flex-col justify-between rounded-lg border p-2.5 text-xs ${
+                          item.severity === 'strength'
+                            ? 'border-emerald-500/30 bg-emerald-500/10'
+                            : 'border-amber-500/30 bg-amber-500/10'
+                        }`}
+                      >
+                        <div>
+                          <div className={`font-bold ${item.severity === 'strength' ? 'text-emerald-300' : 'text-amber-300'}`}>
+                            {item.title}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-300">{item.detail}</div>
+                        </div>
+                        {item.round && (
+                          <button
+                            onClick={() => {
+                              onClose();
+                              onOpenReplay(matchId, item.round, item.tick);
+                            }}
+                            className="mt-2 self-start rounded bg-slate-900/90 px-2 py-0.5 text-[10.5px] font-semibold text-sky-300 hover:bg-slate-800"
+                          >
+                            Review R{item.round} →
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Team Economy & Buy-Type Graph */}
               {data.economies && data.economies.length > 0 && (

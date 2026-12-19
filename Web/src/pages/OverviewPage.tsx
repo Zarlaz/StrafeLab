@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Play, Users, Flame, AlertTriangle, Trash2, Edit3, Check, FileText, Trophy } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { api, MapPoolStat, MatchHighlight, MatchRecord, MatchTrendPoint, OverviewMetrics, PlayerDetailedStats } from '../api/client';
+import { api, MapPoolStat, MatchHighlight, MatchRecord, MatchTrendPoint, OverviewMetrics, PersonalRecordsSummary, PlayerDetailedStats } from '../api/client';
 import { EmptyOnboarding, ErrorBanner, LoadingSkeleton } from '../components/PageFeedback';
 import MatchDetailModal from '../components/MatchDetailModal';
 import { CHART_TOOLTIP_PROPS } from '../components/chartTheme';
@@ -36,6 +36,7 @@ export default function OverviewPage({
     trends: MatchTrendPoint[];
     mapPool: MapPoolStat[];
     highlights: MatchHighlight[];
+    personalRecords?: PersonalRecordsSummary;
     matches: MatchRecord[];
   } | null>(null);
   const [squad, setSquad] = useState<PlayerDetailedStats[]>([]);
@@ -63,7 +64,7 @@ export default function OverviewPage({
     return <LoadingSkeleton cards={4} />;
   }
 
-  const { metrics: m, trends, mapPool, highlights, matches } = data;
+  const { metrics: m, trends, mapPool, highlights, personalRecords, matches } = data;
 
   if (matches.length === 0) {
     return (
@@ -277,6 +278,78 @@ export default function OverviewPage({
           </div>
         </div>
       </div>
+
+      {/* Buy-Tier Splits + Personal Records ("Trophy Case") */}
+      {(m.buyTierStats?.length || personalRecords?.bestAdr) && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {personalRecords?.bestAdr && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+              <div className="mb-2.5 flex items-center justify-between">
+                <h2 className="flex items-center gap-1.5 text-sm font-semibold text-white">
+                  <Trophy className="h-4 w-4 text-amber-400" /> Personal Records &amp; Progress
+                </h2>
+                {personalRecords.first5VsLast5 && (
+                  <span className="font-mono text-[11px] text-slate-400">
+                    CS Δ:{' '}
+                    <b className={personalRecords.first5VsLast5.recentCs >= personalRecords.first5VsLast5.earlyCs ? 'text-emerald-400' : 'text-amber-300'}>
+                      {personalRecords.first5VsLast5.recentCs >= personalRecords.first5VsLast5.earlyCs ? '+' : ''}
+                      {(personalRecords.first5VsLast5.recentCs - personalRecords.first5VsLast5.earlyCs).toFixed(1)}%
+                    </b>{' '}
+                    (Early → Recent)
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                {personalRecords.bestAdr && (
+                  <button
+                    onClick={() => setDetailMatchId(personalRecords.bestAdr!.matchId)}
+                    className="rounded-lg bg-slate-950/70 p-2.5 text-left hover:bg-slate-800/80"
+                  >
+                    <div className="text-[10px] text-slate-400">Best ADR</div>
+                    <div className="mt-0.5 font-mono text-base font-bold text-sky-400">{personalRecords.bestAdr.value.toFixed(1)}</div>
+                    <div className="truncate text-[10px] text-slate-500">{personalRecords.bestAdr.map}</div>
+                  </button>
+                )}
+                {personalRecords.bestCs && (
+                  <button
+                    onClick={() => setDetailMatchId(personalRecords.bestCs!.matchId)}
+                    className="rounded-lg bg-slate-950/70 p-2.5 text-left hover:bg-slate-800/80"
+                  >
+                    <div className="text-[10px] text-slate-400">Best Counter-Strafe</div>
+                    <div className="mt-0.5 font-mono text-base font-bold text-emerald-400">{personalRecords.bestCs.value.toFixed(1)}%</div>
+                    <div className="truncate text-[10px] text-slate-500">{personalRecords.bestCs.map}</div>
+                  </button>
+                )}
+                {personalRecords.mostKills && (
+                  <button
+                    onClick={() => setDetailMatchId(personalRecords.mostKills!.matchId)}
+                    className="rounded-lg bg-slate-950/70 p-2.5 text-left hover:bg-slate-800/80"
+                  >
+                    <div className="text-[10px] text-slate-400">Most Kills</div>
+                    <div className="mt-0.5 font-mono text-base font-bold text-amber-300">{personalRecords.mostKills.value}K</div>
+                    <div className="truncate text-[10px] text-slate-500">{personalRecords.mostKills.map}</div>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {m.buyTierStats && m.buyTierStats.length > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+              <h2 className="mb-2.5 text-sm font-semibold text-white">Performance by Buy Tier</h2>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {m.buyTierStats.map((bt) => (
+                  <div key={bt.tier} className="rounded-lg bg-slate-950/70 p-2.5 text-xs">
+                    <div className="text-[10.5px] font-semibold text-slate-300">{bt.tier}</div>
+                    <div className="mt-1 font-mono text-sm font-bold text-emerald-400">{bt.duelWinPct.toFixed(1)}% WR</div>
+                    <div className="text-[10px] text-slate-400">{bt.duels} duels • CS {bt.counterStrafePct.toFixed(0)}%</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Map Pool + Highlights */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

@@ -350,6 +350,35 @@ export const localDb = {
     tx.objectStore('bookmarks').delete(id);
   },
 
+  async exportSingleMatchJson(matchId: number): Promise<string> {
+    const match = await this.getMatch(matchId);
+    if (!match) throw new Error('Match not found.');
+    const replayRounds = await this.getReplayRounds(matchId);
+    const bookmarks = await this.getBookmarks(matchId);
+    return JSON.stringify({
+      version: 2,
+      type: 'strafelab-match',
+      exportedAt: new Date().toISOString(),
+      matches: [{ ...match, replayRounds }],
+      strats: [],
+      bookmarks,
+      settings: []
+    });
+  },
+
+  async exportStratbookJson(mapName: string): Promise<string> {
+    const strats = await this.getStrats(mapName);
+    return JSON.stringify({
+      version: 2,
+      type: 'strafelab-strats',
+      exportedAt: new Date().toISOString(),
+      matches: [],
+      strats,
+      bookmarks: [],
+      settings: []
+    });
+  },
+
   async exportBackupJson(): Promise<string> {
     const matches = await this.getAllMatches();
     const fullMatches: StoredMatchBundle[] = [];

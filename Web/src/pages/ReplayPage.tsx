@@ -44,6 +44,7 @@ import {
   ReplayPlayerState,
   ReplayRoundData,
   ReplayUtilityEvent,
+  RoundEconomyInfo,
   SavedStrat,
   shortWeaponTag,
   worldToRadar
@@ -81,6 +82,7 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
   const [rounds, setRounds] = useState<number[]>([]);
   const [roundIdx, setRoundIdx] = useState<number>(0);
   const [winners, setWinners] = useState<Record<string, number>>({});
+  const [economies, setEconomies] = useState<RoundEconomyInfo[]>([]);
   const [bookmarks, setBookmarks] = useState<MatchBookmark[]>([]);
   const [strats, setStrats] = useState<SavedStrat[]>([]);
 
@@ -182,6 +184,7 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
       setMapMeta(meta.map);
       setRounds(meta.rounds);
       setWinners(meta.winners);
+      setEconomies(meta.economies ?? []);
       setBookmarks(meta.bookmarks);
       let idx = 0;
       if (initialTarget?.matchId === matchId && initialTarget.round) {
@@ -484,13 +487,15 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
       ctx.drawImage(radarImgRef.current, 0, 0, 1024, 1024);
     }
 
-    // 2. Movement Trails (with teleport jump guard)
+    // 2. Smooth 5-Second Gradient Movement Trails (with teleport jump guard)
     if (layers.trails && roundData) {
-      const trailFrames = roundData.frames.filter((f) => f.tick >= tick - 120 && f.tick <= tick);
-      for (let i = 1; i < trailFrames.length; i++) {
+      const trailFrames = roundData.frames.filter((f) => f.tick >= tick - 320 && f.tick <= tick);
+      const n = trailFrames.length;
+      for (let i = 1; i < n; i++) {
         const prev = trailFrames[i - 1];
         const curr = trailFrames[i];
-        const alpha = (i / trailFrames.length) * 0.35;
+        const t = i / Math.max(1, n - 1);
+        const alpha = t * t * 0.58;
         const pMap = new Map(prev.players.map((p) => [p.steamId, p]));
         for (const p of curr.players) {
           const pp = pMap.get(p.steamId);
@@ -499,7 +504,7 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
           const [x1, y1] = worldToRadar(mapMeta, pp.posX, pp.posY, 1024);
           const [x2, y2] = worldToRadar(mapMeta, p.posX, p.posY, 1024);
           ctx.strokeStyle = p.side === 3 ? `rgba(56,189,248,${alpha})` : `rgba(245,158,11,${alpha})`;
-          ctx.lineWidth = 2.6 * ms;
+          ctx.lineWidth = (1.2 + t * 2.2) * ms;
           ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(x1, y1);
@@ -1274,6 +1279,20 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
     [bookmarks, currentRound]
   );
 
+  // Running score entering current round + current round buy tier
+  const roundContext = useMemo(() => {
+    let ct = 0;
+    let t = 0;
+    for (const r of rounds) {
+      if (currentRound && r >= currentRound) break;
+      const w = winners[String(r)] ?? 0;
+      if (w === 3) ct++;
+      else if (w === 2) t++;
+    }
+    const econ = economies.find((e) => e.round === currentRound) ?? null;
+    return { ct, t, econ };
+  }, [rounds, currentRound, winners, economies]);
+
   const elapsedSec = roundData ? Math.max(0, (tick - roundData.startTick) / 64) : 0;
   const totalSec = roundData ? Math.max(0, (roundData.endTick - roundData.startTick) / 64) : 0;
 
@@ -1304,6 +1323,25 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
             <option key={m.id} value={m.id}>{m.dropdownLabel}</option>
           ))}
         </select>
+
+        {/* Live Round Score & Buy-Tier Context Pill */}
+        {currentRound !== undefined && (
+          <div className="flex shrink-0 items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/90 px-2.5 py-1 text-[11px]">
+            <span className="font-mono font-bold text-sky-300">CT {roundContext.ct}</span>
+            <span className="text-slate-600">-</span>
+            <span className="font-mono font-bold text-amber-300">{roundContext.t} T</span>
+            {roundContext.econ && (
+              <>
+                <span className="text-slate-700">|</span>
+                <span className="hidden font-mono text-[10px] text-slate-300 md:inline">
+                  <span className="text-sky-300">{roundContext.econ.ctBuyType}</span>
+                  {' vs '}
+                  <span className="text-amber-300">{roundContext.econ.tBuyType}</span>
+                </span>
+              </>
+            )}
+          </div>
+        )}
 
         {/* Round Strip */}
         <div className="flex flex-1 items-center gap-1 overflow-x-auto py-0.5">
@@ -1479,7 +1517,20 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
             <div className="absolute left-3 top-24 z-20 w-72 rounded-xl border border-slate-700 bg-slate-900/95 p-3 shadow-2xl backdrop-blur">
               <div className="mb-2 flex items-center justify-between text-xs font-semibold text-white">
                 <span>Saved Strats ({mapMeta.displayName})</span>
-                <button onClick={() => setShowStratsMenu(false)} className="text-slate-400 hover:text-white">✕</button>
+                <div className="flex items-center gap-1.5">
+                  {strats.length > 0 && (
+                    <button
+                      onClick={() => {
+                        api.exportStratbook(mapMeta.mapName).then(() => showToast('Stratbook .json exported!'));
+                      }}
+                      title="Export stratbook (.strafelab.json) to share with teammates"
+                      className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 hover:bg-slate-700"
+                    >
+                      Share
+                    </button>
+                  )}
+                  <button onClick={() => setShowStratsMenu(false)} className="text-slate-400 hover:text-white">✕</button>
+                </div>
               </div>
               <div className="mb-2 flex gap-1.5">
                 <input
@@ -2010,8 +2061,19 @@ DRAWING & TOOLS
                 if (ev.eventType === 'RoundStart' || ev.eventType === 'RoundEnd') return null;
                 const pct = Math.max(0, Math.min(100, ((ev.tick - roundData.startTick) / Math.max(1, roundData.endTick - roundData.startTick)) * 100));
                 const isKill = ev.eventType === 'Kill';
-                const isBomb = ev.eventType === 'BombPlant' || ev.eventType === 'BombDefuse';
-                const col = isBomb ? 'bg-amber-400 w-1.5 z-20' : isKill ? 'bg-red-500 w-1 z-10' : ev.eventType === 'Utility' ? 'bg-violet-400/75 w-0.5' : 'bg-sky-400/50 w-0.5';
+                const isDefuse = ev.eventType === 'BombDefuse';
+                const isPlant = ev.eventType === 'BombPlant';
+                const col = isDefuse
+                  ? 'bg-emerald-400 w-1.5 z-20'
+                  : isPlant
+                    ? 'bg-amber-400 w-1.5 z-20'
+                    : isKill && ev.isOpeningDuel
+                      ? 'bg-fuchsia-400 w-1.5 z-15'
+                      : isKill
+                        ? 'bg-red-500 w-1 z-10'
+                        : ev.eventType === 'Utility'
+                          ? 'bg-violet-400/75 w-0.5'
+                          : 'bg-sky-400/50 w-0.5';
                 return (
                   <button
                     key={ev.id}
@@ -2046,6 +2108,13 @@ DRAWING & TOOLS
                 const width = Math.max(0.5, ((v.endTick - v.startTick) / Math.max(1, roundData.endTick - roundData.startTick)) * 100);
                 return <div key={v.id} style={{ left: `${left}%`, width: `${width}%` }} className="pointer-events-none absolute bottom-0 h-1 bg-emerald-400/80" />;
               })}
+              {/* Live Playhead Indicator */}
+              <div
+                style={{
+                  left: `${Math.max(0, Math.min(100, ((tick - roundData.startTick) / Math.max(1, roundData.endTick - roundData.startTick)) * 100))}%`
+                }}
+                className="pointer-events-none absolute top-0 z-30 h-full w-0.5 -translate-x-1/2 bg-white shadow-[0_0_6px_#ffffff]"
+              />
             </div>
           )}
           <input

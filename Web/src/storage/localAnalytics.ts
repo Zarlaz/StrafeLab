@@ -1,16 +1,20 @@
 import type {
+  BuyTierStat,
   CalloutZoneStat,
   ChemistryPair,
+  DeathDiagnosisItem,
   DuelEvent,
   FlickEvent,
   HabitLabMetrics,
   MapPoolStat,
   MatchBookmark,
+  MatchDebriefItem,
   MatchHighlight,
   MatchRecord,
   MatchTrendPoint,
   OverviewMetrics,
   ParsedPlayerInfo,
+  PersonalRecordsSummary,
   PlayerDetailedStats,
   ReplayBlindEvent,
   ReplayUtilityEvent,
@@ -131,6 +135,45 @@ export function computeOverviewMetrics(
   const hsPct = pct(hitShots.filter((s) => s.wasHeadshot).length, Math.max(1, hitShots.length));
   const multiKills = computeHighlights(list, sid || undefined, 500).length;
 
+  // Buy-tier splits (Pistol / Eco / Force / Full-Buy) when roundEconomies exist
+  const tierAcc = new Map<string, { duels: number; wins: number; shots: number; accShots: number }>();
+  for (const b of list) {
+    if (!b.roundEconomies || b.roundEconomies.length === 0) continue;
+    const econByRound = new Map(b.roundEconomies.map((e) => [e.round, e]));
+    for (const d of b.duels) {
+      if (sid && d.playerSteamId !== sid) continue;
+      const ec = econByRound.get(d.round);
+      if (!ec) continue;
+      const tier = (d.side || '').toUpperCase() === 'CT' ? ec.ctBuyType : ec.tBuyType;
+      const cur = tierAcc.get(tier) ?? { duels: 0, wins: 0, shots: 0, accShots: 0 };
+      cur.duels++;
+      if (d.won) cur.wins++;
+      tierAcc.set(tier, cur);
+    }
+    for (const s of b.shots) {
+      if (sid && s.steamId !== sid) continue;
+      const ec = econByRound.get(s.round);
+      if (!ec) continue;
+      const tier = ec.ctBuyType === ec.tBuyType ? ec.ctBuyType : 'Full-Buy';
+      const cur = tierAcc.get(tier) ?? { duels: 0, wins: 0, shots: 0, accShots: 0 };
+      cur.shots++;
+      if (!s.isAbove34Pct) cur.accShots++;
+      tierAcc.set(tier, cur);
+    }
+  }
+  const tierOrder = ['Pistol', 'Eco', 'Force', 'Full-Buy'];
+  const buyTierStats: BuyTierStat[] = tierOrder
+    .filter((t) => tierAcc.has(t))
+    .map((t) => {
+      const v = tierAcc.get(t)!;
+      return {
+        tier: t,
+        duels: v.duels,
+        duelWinPct: pct(v.wins, v.duels),
+        counterStrafePct: pct(v.accShots, v.shots)
+      };
+    });
+
   return {
     totalMatches: list.length,
     totalFirstShots: shots.length,
@@ -149,6 +192,7 @@ export function computeOverviewMetrics(
     clutchesWon,
     multiKills,
     sideSplit,
+    buyTierStats,
     tilt: {
       normalRoundsShots: normShots.length,
       tiltedRoundsShots: tiltShots.length,
@@ -160,6 +204,62 @@ export function computeOverviewMetrics(
       tiltedOpeningWinPct: pct(tiltOpen.filter((d) => d.won).length, tiltOpen.length)
     }
   };
+}
+
+export function computePersonalRecords(bundles: StoredMatchBundle[], steamId?: string): PersonalRecordsSummary {
+  const sid = steamId?.trim() || '';
+  if (bundles.length === 0) return {};
+
+  let bestAdr: PersonalRecordsSummary['bestAdr'];
+  let bestCs: PersonalRecordsSummary['bestCs'];
+  let mostKills: PersonalRecordsSummary['mostKills'];
+
+  for (const b of bundles) {
+    const pList = sid ? b.players.filter((p) => p.steamId === sid) : b.players;
+    for (const p of pList) {
+      const rnds = p.roundsPlayed && p.roundsPlayed > 0 ? p.roundsPlayed : Math.max(1, b.match.totalRounds);
+      const dmg = p.totalDamage && p.totalDamage > 0 ? p.totalDamage : Math.round(p.kills * 96 + rnds * 12);
+      const adr = dmg / rnds;
+      if (!bestAdr || adr > bestAdr.value) {
+        bestAdr = { value: adr, map: b.match.mapDisplayName, matchId: b.id };
+      }
+      if (!mostKills || p.kills > mostKills.value) {
+        mostKills = { value: p.kills, map: b.match.mapDisplayName, matchId: b.id };
+      }
+    }
+    const sh = b.shots.filter((s) => !sid || s.steamId === sid);
+    if (sh.length >= 6) {
+      const cs = pct(sh.filter((s) => !s.isAbove34Pct).length, sh.length);
+      if (!bestCs || cs > bestCs.value) {
+        bestCs = { value: cs, map: b.match.mapDisplayName, matchId: b.id };
+      }
+    }
+  }
+
+  let first5VsLast5: PersonalRecordsSummary['first5VsLast5'];
+  if (bundles.length >= 2) {
+    const sliceLen = Math.min(5, Math.floor(bundles.length / 2));
+    const recent = bundles.slice(0, sliceLen);
+    const early = bundles.slice(bundles.length - sliceLen);
+    const calc = (arr: StoredMatchBundle[]) => {
+      const s = arr.flatMap((x) => x.shots).filter((x) => !sid || x.steamId === sid);
+      const o = arr.flatMap((x) => x.duels).filter((x) => x.isOpeningDuel && (!sid || x.playerSteamId === sid));
+      return {
+        cs: pct(s.filter((x) => !x.isAbove34Pct).length, s.length),
+        openWr: pct(o.filter((x) => x.won).length, o.length)
+      };
+    };
+    const eStats = calc(early);
+    const rStats = calc(recent);
+    first5VsLast5 = {
+      earlyCs: eStats.cs,
+      recentCs: rStats.cs,
+      earlyOpenWr: eStats.openWr,
+      recentOpenWr: rStats.openWr
+    };
+  }
+
+  return { bestAdr, bestCs, mostKills, first5VsLast5 };
 }
 
 export function computeKnownPlayers(bundles: StoredMatchBundle[]): ParsedPlayerInfo[] {
@@ -580,6 +680,14 @@ export function computeScoreboard(bundles: StoredMatchBundle[], matchId?: number
     if (untradedDeaths >= 4 && untradedDeaths > tradeKills * 1.5) leaks.push(`Isolated Deaths (${untradedDeaths} untraded)`);
     if (tiltDelta > 7) leaks.push(`Tilt Drop (-${tiltDelta.toFixed(2)}% CS)`);
 
+    const dpr = info.deaths / Math.max(1, info.rounds);
+    const apr = info.assists / Math.max(1, info.rounds);
+    const impact = 2.13 * kpr + 0.42 * apr - 0.41;
+    const hltvRating = Math.max(
+      0.1,
+      0.0073 * kastPct + 0.3591 * kpr - 0.5329 * dpr + 0.2372 * impact + 0.0032 * adr + 0.1587
+    );
+
     return {
       steamId: sid,
       playerName: info.name,
@@ -613,6 +721,7 @@ export function computeScoreboard(bundles: StoredMatchBundle[], matchId?: number
       tiltCounterStrafeDelta: tiltDelta,
       score: breakdown.totalScore,
       grade: breakdown.grade,
+      hltvRating,
       mvpCount: 0,
       isMvp: false,
       finalTeam: info.finalTeam,
@@ -693,7 +802,13 @@ export function computeHabits(
   bundles: StoredMatchBundle[],
   steamId?: string,
   timeframe?: string
-): { summary: HabitLabMetrics; fatigue: SessionFatiguePoint[]; warmup: WarmupDrill[] } {
+): {
+  summary: HabitLabMetrics;
+  fatigue: SessionFatiguePoint[];
+  warmup: WarmupDrill[];
+  deathDiagnosis: DeathDiagnosisItem[];
+  totalDeathsAnalyzed: number;
+} {
   const list = filterByTimeframe(bundles, timeframe);
   const sid = steamId?.trim() || '';
   const habits = list.flatMap((b) => b.roundHabits).filter((h) => !sid || h.steamId === sid);
@@ -772,7 +887,74 @@ export function computeHabits(
     });
   }
 
-  return { summary, fatigue, warmup };
+  // Death Diagnosis ("Why You're Dying") across filtered matches
+  let totalDeathsAnalyzed = 0;
+  const diag = {
+    untraded: { count: 0, sample: undefined as { m: number; r: number; t: number } | undefined },
+    noReturn: { count: 0, sample: undefined as { m: number; r: number; t: number } | undefined },
+    moving: { count: 0, sample: undefined as { m: number; r: number; t: number } | undefined },
+    flashed: { count: 0, sample: undefined as { m: number; r: number; t: number } | undefined },
+    unusedUtil: { count: 0, sample: undefined as { m: number; r: number; t: number } | undefined }
+  };
+
+  for (const b of list) {
+    const kills = b.timelineEvents.filter((e) => e.eventType === 'Kill');
+    const habitByKey = new Map<string, typeof b.roundHabits[number]>();
+    for (const h of b.roundHabits) habitByKey.set(`${h.round}_${h.steamId}`, h);
+
+    for (const k of kills) {
+      if (sid && k.targetSteamId !== sid) continue;
+      totalDeathsAnalyzed++;
+      const sample = { m: b.id, r: k.round, t: Math.max(0, k.tick - 96) };
+
+      const wasTraded = kills.some(
+        (other) =>
+          other.round === k.round &&
+          other.tick > k.tick &&
+          other.tick - k.tick <= 256 &&
+          other.targetSteamId === k.actorSteamId
+      );
+      if (!wasTraded) {
+        diag.untraded.count++;
+        if (!diag.untraded.sample) diag.untraded.sample = sample;
+      }
+
+      const vShots = b.shots.filter(
+        (s) => s.round === k.round && s.steamId === k.targetSteamId && s.tick >= k.tick - 192 && s.tick <= k.tick + 16
+      );
+      if (vShots.length === 0) {
+        diag.noReturn.count++;
+        if (!diag.noReturn.sample) diag.noReturn.sample = sample;
+      } else if (vShots.some((s) => s.isAbove34Pct)) {
+        diag.moving.count++;
+        if (!diag.moving.sample) diag.moving.sample = sample;
+      }
+
+      const wasFlashed = b.replayBlinds.some(
+        (bl) => bl.round === k.round && bl.victimSteamId === k.targetSteamId && k.tick >= bl.startTick && k.tick <= bl.endTick
+      );
+      if (wasFlashed) {
+        diag.flashed.count++;
+        if (!diag.flashed.sample) diag.flashed.sample = sample;
+      }
+
+      const rh = habitByKey.get(`${k.round}_${k.targetSteamId}`);
+      if (rh && rh.unusedUtilityValue >= 400) {
+        diag.unusedUtil.count++;
+        if (!diag.unusedUtil.sample) diag.unusedUtil.sample = sample;
+      }
+    }
+  }
+
+  const deathDiagnosis: DeathDiagnosisItem[] = [
+    { key: 'untraded', label: 'Untraded Deaths', count: diag.untraded.count, pct: pct(diag.untraded.count, totalDeathsAnalyzed), color: '#ef4444', sampleMatchId: diag.untraded.sample?.m, sampleRound: diag.untraded.sample?.r, sampleTick: diag.untraded.sample?.t },
+    { key: 'noReturn', label: 'Caught Off-Guard (No Shot Fired)', count: diag.noReturn.count, pct: pct(diag.noReturn.count, totalDeathsAnalyzed), color: '#f97316', sampleMatchId: diag.noReturn.sample?.m, sampleRound: diag.noReturn.sample?.r, sampleTick: diag.noReturn.sample?.t },
+    { key: 'unusedUtil', label: 'Died With $400+ Utility', count: diag.unusedUtil.count, pct: pct(diag.unusedUtil.count, totalDeathsAnalyzed), color: '#eab308', sampleMatchId: diag.unusedUtil.sample?.m, sampleRound: diag.unusedUtil.sample?.r, sampleTick: diag.unusedUtil.sample?.t },
+    { key: 'moving', label: 'Caught Moving (>34% Speed)', count: diag.moving.count, pct: pct(diag.moving.count, totalDeathsAnalyzed), color: '#38bdf8', sampleMatchId: diag.moving.sample?.m, sampleRound: diag.moving.sample?.r, sampleTick: diag.moving.sample?.t },
+    { key: 'flashed', label: 'Died While Blinded', count: diag.flashed.count, pct: pct(diag.flashed.count, totalDeathsAnalyzed), color: '#a855f7', sampleMatchId: diag.flashed.sample?.m, sampleRound: diag.flashed.sample?.r, sampleTick: diag.flashed.sample?.t }
+  ].sort((a, b) => b.count - a.count);
+
+  return { summary, fatigue, warmup, deathDiagnosis, totalDeathsAnalyzed };
 }
 
 export function computeRadarDuels(
@@ -1444,13 +1626,84 @@ export function buildMatchSummary(bundle: StoredMatchBundle, bookmarks: MatchBoo
     : bundle.replayRounds.length > 0
       ? bundle.replayRounds.map((r) => r.round)
       : Object.keys(bundle.roundWinners).map(Number).filter((n) => !Number.isNaN(n)).sort((a, b) => a - b);
+  const scoreboard = computeScoreboard([bundle], bundle.id);
+  const meta = getMapMeta(bundle.match.mapName);
+
+  // Build Auto Post-Match Coaching Debrief (top 3 actionable takeaways)
+  const debrief: MatchDebriefItem[] = [];
+  const focusPlayer = scoreboard[0];
+  if (focusPlayer) {
+    const pShots = bundle.shots.filter((s) => s.steamId === focusPlayer.steamId);
+    const movingShots = pShots.filter((s) => s.isAbove34Pct);
+    if (pShots.length >= 6 && focusPlayer.counterStrafePct < 75) {
+      const sample = movingShots[0];
+      debrief.push({
+        severity: 'leak',
+        title: `Moving First Shots (${focusPlayer.counterStrafePct.toFixed(1)}% CS)`,
+        detail: `${focusPlayer.playerName} fired above 34% speed in ${movingShots.length}/${pShots.length} first-shot duels.`,
+        round: sample?.round,
+        tick: sample ? Math.max(0, sample.tick - 96) : undefined
+      });
+    }
+
+    const pHabits = bundle.roundHabits.filter((h) => h.steamId === focusPlayer.steamId);
+    const wastedRounds = pHabits.filter((h) => h.unusedUtilityValue >= 400).sort((a, b) => b.unusedUtilityValue - a.unusedUtilityValue);
+    if (wastedRounds.length >= 2) {
+      debrief.push({
+        severity: 'leak',
+        title: `Unused Utility Leak (${wastedRounds.length} rounds)`,
+        detail: `${focusPlayer.playerName} died ${wastedRounds.length}× holding $400+ utility (peak $${wastedRounds[0].unusedUtilityValue} in R${wastedRounds[0].round}).`,
+        round: wastedRounds[0].round
+      });
+    }
+
+    const pDuels = bundle.duels.filter((d) => d.playerSteamId === focusPlayer.steamId);
+    const lostDuels = pDuels.filter((d) => !d.won);
+    if (lostDuels.length >= 3 && meta.callouts.length > 0) {
+      const zoneCounts = new Map<string, { lost: number; total: number; sample: typeof lostDuels[number] }>();
+      for (const d of pDuels) {
+        let best = meta.callouts[0].name;
+        let bestD2 = Infinity;
+        for (const c of meta.callouts) {
+          const d2 = (d.playerX - c.worldX) ** 2 + (d.playerY - c.worldY) ** 2;
+          if (d2 < bestD2) { bestD2 = d2; best = c.name; }
+        }
+        const cur = zoneCounts.get(best) ?? { lost: 0, total: 0, sample: d };
+        cur.total++;
+        if (!d.won) { cur.lost++; cur.sample = d; }
+        zoneCounts.set(best, cur);
+      }
+      const worst = Array.from(zoneCounts.entries())
+        .filter(([, v]) => v.lost >= 2 && v.lost / v.total >= 0.6)
+        .sort((a, b) => b[1].lost - a[1].lost)[0];
+      if (worst) {
+        debrief.push({
+          severity: 'leak',
+          title: `Rough Zone: ${worst[0]}`,
+          detail: `${focusPlayer.playerName} lost ${worst[1].lost}/${worst[1].total} duels around ${worst[0]}.`,
+          round: worst[1].sample.round,
+          tick: Math.max(0, worst[1].sample.tick - 96)
+        });
+      }
+    }
+
+    if (focusPlayer.adr >= 85 || focusPlayer.counterStrafePct >= 82) {
+      debrief.push({
+        severity: 'strength',
+        title: `Standout Impact (${focusPlayer.playerName})`,
+        detail: `Posted ${focusPlayer.adr.toFixed(1)} ADR, ${focusPlayer.kastPct.toFixed(1)}% KAST, and ${focusPlayer.counterStrafePct.toFixed(1)}% counter-strafe accuracy.`
+      });
+    }
+  }
+
   return {
     match: bundle.match,
-    map: getMapMeta(bundle.match.mapName),
+    map: meta,
     rounds,
     winners: bundle.roundWinners,
     economies: bundle.roundEconomies ?? [],
-    scoreboard: computeScoreboard([bundle], bundle.id),
+    debrief: debrief.slice(0, 3),
+    scoreboard,
     highlights: computeHighlights([bundle], undefined, 25),
     bookmarks,
     openingKills: bundle.timelineEvents.filter((e) => e.eventType === 'Kill' && e.isOpeningDuel)

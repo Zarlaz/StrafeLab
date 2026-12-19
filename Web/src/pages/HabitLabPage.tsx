@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Dumbbell, Flame } from 'lucide-react';
+import { Dumbbell, Flame, Play, Skull } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { api, HabitLabMetrics, SessionFatiguePoint, WarmupDrill } from '../api/client';
+import { api, DeathDiagnosisItem, HabitLabMetrics, SessionFatiguePoint, WarmupDrill } from '../api/client';
 import { ErrorBanner, LoadingSkeleton } from '../components/PageFeedback';
 import { CHART_TOOLTIP_PROPS } from '../components/chartTheme';
 
@@ -9,13 +9,16 @@ interface Props {
   steamId: string;
   timeframe: string;
   refreshKey: number;
+  onOpenReplay?: (matchId: number, round?: number, tick?: number) => void;
 }
 
-export default function HabitLabPage({ steamId, timeframe, refreshKey }: Props) {
+export default function HabitLabPage({ steamId, timeframe, refreshKey, onOpenReplay }: Props) {
   const [data, setData] = useState<{
     summary: HabitLabMetrics;
     fatigue: SessionFatiguePoint[];
     warmup: WarmupDrill[];
+    deathDiagnosis: DeathDiagnosisItem[];
+    totalDeathsAnalyzed: number;
   } | null>(null);
   const [error, setError] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
@@ -30,7 +33,7 @@ export default function HabitLabPage({ steamId, timeframe, refreshKey }: Props) 
   if (error) return <ErrorBanner message={error} onRetry={() => setReloadTick((n) => n + 1)} />;
   if (!data) return <LoadingSkeleton cards={4} />;
 
-  const { summary: s, fatigue, warmup } = data;
+  const { summary: s, fatigue, warmup, deathDiagnosis, totalDeathsAnalyzed } = data;
   const totalEng = Math.max(1, (s.tapCount ?? 0) + (s.burstCount ?? 0) + (s.sprayCount ?? 0));
   const tapPct = ((s.tapCount ?? 0) / totalEng) * 100;
   const burstPct = ((s.burstCount ?? 0) / totalEng) * 100;
@@ -59,6 +62,48 @@ export default function HabitLabPage({ steamId, timeframe, refreshKey }: Props) 
           <div style={{ width: `${sprayPct}%` }} className="bg-amber-500" />
         </div>
       </div>
+
+      {/* Death Diagnosis ("Why You're Dying") */}
+      {totalDeathsAnalyzed > 0 && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <Skull className="h-4 w-4 text-rose-400" />
+              Death Diagnosis (&ldquo;Why You&apos;re Dying&rdquo;)
+            </div>
+            <span className="font-mono text-xs text-slate-400">{totalDeathsAnalyzed} deaths analyzed</span>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-5">
+            {deathDiagnosis.map((d) => (
+              <div key={d.key} className="flex flex-col justify-between rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs">
+                <div>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-medium text-slate-300">{d.label}</span>
+                  </div>
+                  <div className="mt-1.5 flex items-baseline gap-2">
+                    <span className="font-mono text-lg font-bold text-white">{d.pct.toFixed(1)}%</span>
+                    <span className="font-mono text-[11px] text-slate-400">({d.count})</span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className="h-full rounded-full"
+                      style={{ width: `${Math.min(100, d.pct)}%`, backgroundColor: d.color }}
+                    />
+                  </div>
+                </div>
+                {d.sampleMatchId && d.sampleRound && onOpenReplay && (
+                  <button
+                    onClick={() => onOpenReplay(d.sampleMatchId!, d.sampleRound, d.sampleTick)}
+                    className="mt-2.5 flex items-center justify-center gap-1 rounded bg-slate-800/90 py-1 text-[10.5px] font-medium text-sky-300 hover:bg-slate-700"
+                  >
+                    <Play className="h-2.5 w-2.5" /> Watch Example (R{d.sampleRound})
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* Session Fatigue Curve */}

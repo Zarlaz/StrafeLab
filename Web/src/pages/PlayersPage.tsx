@@ -139,9 +139,25 @@ export default function PlayersPage({ refreshKey, initialMatchId, onSelectPlayer
                     </div>
                   </td>
                   <td className="px-2.5 py-2.5">
-                    <span className="rounded bg-sky-500/20 px-2 py-0.5 font-mono font-bold text-sky-300">
-                      {(p.score ?? 0).toFixed(2)} {p.grade}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="rounded bg-sky-500/20 px-2 py-0.5 font-mono font-bold text-sky-300">
+                        {(p.score ?? 0).toFixed(2)} {p.grade}
+                      </span>
+                      {p.hltvRating !== undefined && (
+                        <span
+                          title="HLTV 2.0-style Rating"
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                            p.hltvRating >= 1.15
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : p.hltvRating >= 0.95
+                                ? 'bg-slate-800 text-slate-300'
+                                : 'bg-red-500/15 text-red-300'
+                          }`}
+                        >
+                          {p.hltvRating.toFixed(2)}
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-2.5 py-2.5 font-mono text-slate-200">
                     {p.kills} / {p.assists}

@@ -9,6 +9,7 @@ import {
   computeMapPool,
   computeMatchTrends,
   computeOverviewMetrics,
+  computePersonalRecords,
   computeRadarDuels,
   computeScoreboard,
   computeSquadChemistry,
@@ -91,6 +92,25 @@ export interface RoundEconomyInfo {
   tBuyType: string;
 }
 
+export interface BuyTierStat {
+  tier: string;
+  duels: number;
+  duelWinPct: number;
+  counterStrafePct: number;
+}
+
+export interface PersonalRecordsSummary {
+  bestAdr?: { value: number; map: string; matchId: number };
+  bestCs?: { value: number; map: string; matchId: number };
+  mostKills?: { value: number; map: string; matchId: number };
+  first5VsLast5?: {
+    earlyCs: number;
+    recentCs: number;
+    earlyOpenWr: number;
+    recentOpenWr: number;
+  };
+}
+
 export interface OverviewMetrics {
   totalMatches: number;
   totalFirstShots: number;
@@ -109,6 +129,7 @@ export interface OverviewMetrics {
   clutchesWon?: number;
   multiKills?: number;
   sideSplit?: SideSplitStats;
+  buyTierStats?: BuyTierStat[];
   tilt: TiltComparison;
 }
 
@@ -188,6 +209,7 @@ export interface PlayerDetailedStats {
   tiltCounterStrafeDelta: number;
   score: number;
   grade: string;
+  hltvRating?: number;
   mvpCount: number;
   isMvp: boolean;
   finalTeam: number;
@@ -260,6 +282,17 @@ export interface SessionFatiguePoint {
   sampleMatches: number;
 }
 
+export interface DeathDiagnosisItem {
+  key: string;
+  label: string;
+  count: number;
+  pct: number;
+  color: string;
+  sampleMatchId?: number;
+  sampleRound?: number;
+  sampleTick?: number;
+}
+
 export interface WarmupDrill {
   title: string;
   duration: string;
@@ -295,12 +328,21 @@ export interface SquadChemistry {
   flashDuos: ChemistryPair[];
 }
 
+export interface MatchDebriefItem {
+  severity: 'leak' | 'strength';
+  title: string;
+  detail: string;
+  round?: number;
+  tick?: number;
+}
+
 export interface MatchSummaryResponse {
   match: MatchRecord;
   map: MapMetadata;
   rounds: number[];
   winners: Record<string, number>;
   economies?: RoundEconomyInfo[];
+  debrief?: MatchDebriefItem[];
   scoreboard: PlayerDetailedStats[];
   highlights: MatchHighlight[];
   bookmarks: MatchBookmark[];
@@ -658,6 +700,7 @@ export const api = {
       trends: computeMatchTrends(bundles, steamId, 15),
       mapPool: computeMapPool(bundles, steamId, timeframe),
       highlights: computeHighlights(bundles, steamId, 12),
+      personalRecords: computePersonalRecords(bundles, steamId),
       matches: bundles.slice(0, 30).map((b) => b.match),
       players: computeKnownPlayers(bundles)
     };
@@ -726,6 +769,7 @@ export const api = {
       map: getMapMeta(bundle.match.mapName),
       rounds,
       winners: bundle.roundWinners,
+      economies: bundle.roundEconomies ?? [],
       bookmarks
     };
   },
@@ -799,6 +843,18 @@ export const api = {
     const json = await localDb.exportBackupJson();
     const blob = new Blob([json], { type: 'application/json' });
     triggerBlobDownload(blob, `cs2analyzer_backup_${new Date().toISOString().slice(0, 10)}.json`);
+  },
+
+  exportMatchShare: async (matchId: number, mapName: string) => {
+    const json = await localDb.exportSingleMatchJson(matchId);
+    const blob = new Blob([json], { type: 'application/json' });
+    triggerBlobDownload(blob, `strafelab_${mapName}_match${matchId}.strafelab.json`);
+  },
+
+  exportStratbook: async (mapName: string) => {
+    const json = await localDb.exportStratbookJson(mapName);
+    const blob = new Blob([json], { type: 'application/json' });
+    triggerBlobDownload(blob, `strafelab_${mapName}_strats.strafelab.json`);
   },
 
   importBackup: async (file: File) => {

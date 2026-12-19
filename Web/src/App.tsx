@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -20,13 +20,15 @@ import {
 } from 'lucide-react';
 import { api, ParsedPlayerInfo } from './api/client';
 import { DEMO_FILE_ACCEPT, isSupportedDemoFileName } from './utils/demoArchive';
-import OverviewPage from './pages/OverviewPage';
-import ReplayPage from './pages/ReplayPage';
-import PlayersPage from './pages/PlayersPage';
-import MechanicsPage from './pages/MechanicsPage';
-import HabitLabPage from './pages/HabitLabPage';
-import RadarPage from './pages/RadarPage';
-import SettingsPage from './pages/SettingsPage';
+import { LoadingSkeleton } from './components/PageFeedback';
+
+const OverviewPage = lazy(() => import('./pages/OverviewPage'));
+const ReplayPage = lazy(() => import('./pages/ReplayPage'));
+const PlayersPage = lazy(() => import('./pages/PlayersPage'));
+const MechanicsPage = lazy(() => import('./pages/MechanicsPage'));
+const HabitLabPage = lazy(() => import('./pages/HabitLabPage'));
+const RadarPage = lazy(() => import('./pages/RadarPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 
 export type NavTab = 'overview' | 'replay' | 'players' | 'mechanics' | 'habits' | 'radar' | 'settings';
 
@@ -227,9 +229,31 @@ function AppShell() {
 
   const handleUploadDemos = async (fileList: FileList | File[]) => {
     setMobileDrawerOpen(false);
-    const demFiles = Array.from(fileList).filter((f) => isSupportedDemoFileName(f.name));
+    const allFiles = Array.from(fileList);
+    const jsonFiles = allFiles.filter((f) => f.name.toLowerCase().endsWith('.json'));
+    if (jsonFiles.length > 0) {
+      setBusy(true);
+      try {
+        let totalM = 0;
+        let totalS = 0;
+        for (const jf of jsonFiles) {
+          const res = await api.importBackup(jf);
+          totalM += res.matches;
+          totalS += res.strats;
+        }
+        setStatusMsg(`Imported ${totalM} shared match(es) & ${totalS} strat(s)!`);
+        triggerRefresh();
+      } catch (e: any) {
+        setStatusMsg(`Import error: ${e?.message || 'Invalid share file'}`);
+      } finally {
+        setBusy(false);
+      }
+      if (allFiles.length === jsonFiles.length) return;
+    }
+
+    const demFiles = allFiles.filter((f) => isSupportedDemoFileName(f.name));
     if (demFiles.length === 0) {
-      setStatusMsg('Please select one or more .dem, .dem.zst, or .dem.gz files.');
+      setStatusMsg('Please select one or more .dem, .dem.zst, .dem.gz, or .strafelab.json files.');
       return;
     }
 
@@ -628,6 +652,7 @@ function AppShell() {
         )}
 
         <main className={`min-h-0 flex-1 ${tab === 'replay' ? 'overflow-hidden' : 'overflow-y-auto p-3.5 sm:p-6'}`}>
+          <Suspense fallback={<div className="p-4"><LoadingSkeleton cards={4} /></div>}>
           {tab === 'overview' && (
             <OverviewPage
               steamId={steamId}
@@ -664,7 +689,9 @@ function AppShell() {
               onOpenReplay={openReplay}
             />
           )}
-          {tab === 'habits' && <HabitLabPage steamId={steamId} timeframe={timeframe} refreshKey={refreshKey} />}
+          {tab === 'habits' && (
+            <HabitLabPage steamId={steamId} timeframe={timeframe} refreshKey={refreshKey} onOpenReplay={openReplay} />
+          )}
           {tab === 'radar' && <RadarPage steamId={steamId} refreshKey={refreshKey} onOpenReplay={openReplay} />}
           {tab === 'settings' && (
             <SettingsPage
@@ -678,6 +705,7 @@ function AppShell() {
               }}
             />
           )}
+          </Suspense>
         </main>
 
         {/* Thumb-Friendly Mobile Bottom Tab Bar (< lg) */}

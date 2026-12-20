@@ -38,6 +38,7 @@ import {
   MapMetadata,
   MatchBookmark,
   MatchChatMessage,
+  MatchPauseSegment,
   MatchRecord,
   MatchTimelineEvent,
   MatchVoiceSegment,
@@ -96,6 +97,8 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
   const [voices, setVoices] = useState<MatchVoiceSegment[]>([]);
   const [roundShots, setRoundShots] = useState<StoredShot[]>([]);
   const [roundFlicks, setRoundFlicks] = useState<StoredFlick[]>([]);
+  const [roundPauses, setRoundPauses] = useState<MatchPauseSegment[]>([]);
+  const [skippedPauseToast, setSkippedPauseToast] = useState<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [speedIdx, setSpeedIdx] = useState(2);
@@ -233,6 +236,8 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
       setVoices(d.voices);
       setRoundShots(d.shots ?? []);
       setRoundFlicks(d.flicks ?? []);
+      setRoundPauses(d.pauses ?? []);
+      setSkippedPauseToast(null);
       if (d.roundData) {
         const pending = pendingSeekTickRef.current;
         pendingSeekTickRef.current = null;
@@ -264,7 +269,31 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
     const step = (now: number) => {
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
-      const next = tickRef.current + 64 * speed * dt;
+      let next = tickRef.current + 64 * speed * dt;
+
+      // Auto-skip tactical/technical/admin pauses during playback when Skip Freeze is enabled
+      if (layers.skipFreeze && roundPauses.length > 0) {
+        for (const p of roundPauses) {
+          if (next >= p.startTick && next < p.endTick) {
+            next = p.endTick + 1;
+            const pLabel =
+              p.pauseType === 'TacticalCT'
+                ? 'CT Tactical Timeout'
+                : p.pauseType === 'TacticalT'
+                  ? 'T Tactical Timeout'
+                  : p.pauseType === 'Technical'
+                    ? 'Technical Pause'
+                    : 'Admin Pause';
+            const durText =
+              p.durationSec >= 60
+                ? `${Math.floor(p.durationSec / 60)}m ${Math.round(p.durationSec % 60)}s`
+                : `${Math.round(p.durationSec)}s`;
+            setSkippedPauseToast(`Skipped ${pLabel} (${durText})`);
+            setTimeout(() => setSkippedPauseToast(null), 2400);
+            break;
+          }
+        }
+      }
 
       if (voiceEnabled && speed <= 1.5) {
         for (const v of voices) {
@@ -292,7 +321,7 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
 
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [isPlaying, roundData, speed, voiceEnabled, voices, playVoiceSegment, layers.autoAdvance, roundIdx, rounds.length]);
+  }, [isPlaying, roundData, speed, voiceEnabled, voices, playVoiceSegment, layers.autoAdvance, layers.skipFreeze, roundPauses, roundIdx, rounds.length]);
 
   const seekTo = useCallback((t: number) => {
     if (!roundData) return;
@@ -2260,6 +2289,27 @@ DRAWING & TOOLS
                   </button>
                 );
               })}
+              {roundPauses.map((p, idx) => {
+                const span = Math.max(1, roundData.endTick - roundData.startTick);
+                const left = Math.max(0, Math.min(100, ((p.startTick - roundData.startTick) / span) * 100));
+                const width = Math.max(0.8, Math.min(100 - left, ((p.endTick - p.startTick) / span) * 100));
+                const pLabel =
+                  p.pauseType === 'TacticalCT'
+                    ? 'CT Tactical Timeout'
+                    : p.pauseType === 'TacticalT'
+                      ? 'T Tactical Timeout'
+                      : p.pauseType === 'Technical'
+                        ? 'Technical Pause'
+                        : 'Admin Pause';
+                return (
+                  <div
+                    key={`pause_${idx}_${p.startTick}`}
+                    style={{ left: `${left}%`, width: `${width}%` }}
+                    title={`${pLabel} (${Math.round(p.durationSec)}s) — Auto-skipped when Skip Freeze is on`}
+                    className="pointer-events-none absolute top-0 z-10 h-full border-x border-violet-400/50 bg-violet-500/30"
+                  />
+                );
+              })}
               {filteredVoices.map((v) => {
                 const left = ((v.startTick - roundData.startTick) / Math.max(1, roundData.endTick - roundData.startTick)) * 100;
                 const width = Math.max(0.5, ((v.endTick - v.startTick) / Math.max(1, roundData.endTick - roundData.startTick)) * 100);
@@ -2304,6 +2354,11 @@ DRAWING & TOOLS
             <span className="ml-2 font-mono text-xs text-slate-300">
               {Math.floor(elapsedSec / 60)}:{(elapsedSec % 60).toFixed(2).padStart(5, '0')} / {Math.floor(totalSec / 60)}:{(totalSec % 60).toFixed(2).padStart(5, '0')}
             </span>
+            {skippedPauseToast && (
+              <span className="ml-2 rounded-md border border-violet-500/40 bg-violet-500/20 px-2 py-0.5 text-[11px] font-semibold text-violet-200">
+                ⏭ {skippedPauseToast}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2 text-xs">

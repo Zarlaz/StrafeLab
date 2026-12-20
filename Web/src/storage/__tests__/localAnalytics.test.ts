@@ -254,6 +254,9 @@ describe('StrafeLab Analytics Engine', () => {
     for (let i = 1; i < r1Feed.length; i++) {
       expect(r1Feed[i].tick).toBeGreaterThanOrEqual(r1Feed[i - 1].tick);
     }
+    expect((summary.pauseSegments ?? []).length).toBeGreaterThan(0);
+    const r8Feed = summary.roundFeed?.['8'] ?? [];
+    expect(r8Feed.some((e) => e.eventType === 'Pause')).toBe(true);
   });
 });
 

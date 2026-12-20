@@ -226,6 +226,13 @@ public sealed record PlayerRoundEconomy(
     bool SurvivedOnLoss,
     string TeamBuyType);
 
+public sealed record MatchPauseSegment(
+    int Round,
+    int StartTick,
+    int EndTick,
+    double DurationSec,
+    string PauseType);
+
 public sealed record ParsedMatchBundle
 {
     public required MatchRecord Match { get; init; }
@@ -242,6 +249,7 @@ public sealed record ParsedMatchBundle
     public List<PlayerRoundHabit> RoundHabits { get; init; } = new();
     public List<RoundEconomyInfo> RoundEconomies { get; init; } = new();
     public List<PlayerRoundEconomy> PlayerRoundEconomies { get; init; } = new();
+    public List<MatchPauseSegment> PauseSegments { get; init; } = new();
 }
 
 public sealed record WeaponStatSummary

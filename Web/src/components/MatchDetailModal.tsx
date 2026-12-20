@@ -10,6 +10,7 @@ import {
   Crosshair,
   Download,
   Flame,
+  PauseCircle,
   Play,
   Share2,
   Shield,
@@ -150,6 +151,7 @@ export default function MatchDetailModal({ matchId, onClose, onOpenReplay }: Pro
 
   const ecoBreakerSet = useMemo(() => new Set(data?.matchEconomy?.ecoBreakerRounds ?? []), [data]);
   const zeroImpactSet = useMemo(() => new Set(data?.matchEconomy?.zeroImpactExpensiveDeathRounds ?? []), [data]);
+  const pauseRoundsSet = useMemo(() => new Set((data?.pauseSegments ?? []).map((p) => p.round)), [data]);
 
   const playerTeamBySid = useMemo(() => {
     const m = new Map<string, number>();
@@ -446,6 +448,15 @@ export default function MatchDetailModal({ matchId, onClose, onOpenReplay }: Pro
                       {resultLabel === 'WIN' ? 'VICTORY' : resultLabel === 'LOSS' ? 'DEFEAT' : resultLabel}
                     </span>
                   )}
+                  {(data.pauseSegments?.length ?? 0) > 0 && (
+                    <span
+                      className="inline-flex items-center gap-1 rounded border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 text-[10px] font-bold text-violet-300"
+                      title={`${data.pauseSegments!.length} tactical/technical pause(s) detected and compressed`}
+                    >
+                      <PauseCircle className="h-3 w-3" />
+                      {data.pauseSegments!.length} Pause{data.pauseSegments!.length === 1 ? '' : 's'}
+                    </span>
+                  )}
                 </>
               )}
             </div>
@@ -663,6 +674,7 @@ export default function MatchDetailModal({ matchId, onClose, onOpenReplay }: Pro
                     const win = data.winners[String(r)] ?? 0;
                     const ec = econByRound.get(r);
                     const isSelected = selectedRound === r;
+                    const hasPause = pauseRoundsSet.has(r);
                     return (
                       <div key={r} className="flex items-center gap-1.5">
                         {(r === 13 || r === 25) && i > 0 && (
@@ -677,8 +689,10 @@ export default function MatchDetailModal({ matchId, onClose, onOpenReplay }: Pro
                           onClick={() => setSelectedRound((cur) => (cur === r ? null : r))}
                           title={`Round ${r} • ${win === 3 ? 'CT Win' : win === 2 ? 'T Win' : 'Unknown'}${
                             ec?.winReason && ec.winReason !== 'Unknown' ? ` (${ec.winReason})` : ''
-                          }${ec ? ` • CT ${ec.ctBuyType} vs T ${ec.tBuyType}` : ''} — Click for killfeed`}
-                          className={`flex h-10 w-8 flex-col items-center justify-center gap-0.5 rounded-lg border text-[10px] font-bold transition hover:scale-105 ${
+                          }${ec ? ` • CT ${ec.ctBuyType} vs T ${ec.tBuyType}` : ''}${
+                            hasPause ? ' • Timeout / Pause' : ''
+                          } — Click for killfeed`}
+                          className={`relative flex h-10 w-8 flex-col items-center justify-center gap-0.5 rounded-lg border text-[10px] font-bold transition hover:scale-105 ${
                             isSelected
                               ? 'border-orange-400 bg-orange-500/25 text-white ring-2 ring-orange-500/40'
                               : win === 3
@@ -688,6 +702,9 @@ export default function MatchDetailModal({ matchId, onClose, onOpenReplay }: Pro
                                   : 'border-slate-700 bg-slate-800 text-slate-300'
                           }`}
                         >
+                          {hasPause && (
+                            <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-violet-400 ring-1 ring-slate-950" />
+                          )}
                           <span className="font-mono leading-none">{r}</span>
                           {renderWinReasonIcon(ec?.winReason)}
                         </button>
@@ -751,6 +768,20 @@ export default function MatchDetailModal({ matchId, onClose, onOpenReplay }: Pro
                             const actorTeam = playerTeamBySid.get(ev.actorSteamId) ?? 0;
                             const targetTeam = playerTeamBySid.get(ev.targetSteamId) ?? 0;
                             const jumpTick = Math.max(0, ev.tick - 96);
+                            if (ev.eventType === 'Pause') {
+                              return (
+                                <div
+                                  key={`rf_${ev.id}_${ev.tick}`}
+                                  className="flex items-center justify-between rounded-lg border border-violet-500/30 bg-violet-500/10 px-3 py-1.5"
+                                >
+                                  <div className="flex items-center gap-2">
+                                    <PauseCircle className="h-3.5 w-3.5 text-violet-300" />
+                                    <span className="font-semibold text-violet-200">{ev.summary}</span>
+                                  </div>
+                                  <span className="font-mono text-[10px] text-violet-300/80">Auto-skipped in Replay</span>
+                                </div>
+                              );
+                            }
                             if (ev.eventType === 'BombPlant' || ev.eventType === 'BombDefuse') {
                               return (
                                 <div

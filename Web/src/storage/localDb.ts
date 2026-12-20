@@ -3,6 +3,7 @@ import type {
   FlickEvent,
   MatchBookmark,
   MatchChatMessage,
+  MatchPauseSegment,
   MatchRecord,
   MatchTimelineEvent,
   MatchVoiceSegment,
@@ -67,6 +68,7 @@ export interface StoredMatchBundle {
   roundHabits: PlayerRoundHabitRecord[];
   roundEconomies?: RoundEconomyInfo[];
   playerRoundEconomies?: PlayerRoundEconomy[];
+  pauseSegments?: MatchPauseSegment[];
   roundWinners: Record<string, number>;
 }
 

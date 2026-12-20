@@ -526,6 +526,14 @@ export interface MatchDebriefItem {
   tick?: number;
 }
 
+export interface MatchPauseSegment {
+  round: number;
+  startTick: number;
+  endTick: number;
+  durationSec: number;
+  pauseType: string;
+}
+
 export interface KillMatrixEntry {
   attackerSteamId: string;
   victimSteamId: string;
@@ -559,6 +567,7 @@ export interface MatchSummaryResponse {
   matchEconomy?: MatchEconomySummary;
   killMatrix?: KillMatrixEntry[];
   roundFeed?: Record<string, RoundFeedEvent[]>;
+  pauseSegments?: MatchPauseSegment[];
   debrief?: MatchDebriefItem[];
   scoreboard: PlayerDetailedStats[];
   highlights: MatchHighlight[];
@@ -1017,6 +1026,7 @@ export const api = {
       rounds,
       winners: bundle.roundWinners,
       economies: bundle.roundEconomies ?? [],
+      pauses: bundle.pauseSegments ?? [],
       bookmarks
     };
   },
@@ -1027,7 +1037,7 @@ export const api = {
       localDb.getReplayRound(matchId, round)
     ]);
     if (!bundle) {
-      return { roundData: null, events: [], utilities: [], blinds: [], chats: [], voices: [], shots: [], flicks: [] };
+      return { roundData: null, events: [], utilities: [], blinds: [], chats: [], voices: [], shots: [], flicks: [], pauses: [] };
     }
     return {
       roundData,
@@ -1037,7 +1047,8 @@ export const api = {
       chats: bundle.chatMessages.filter((c) => c.round === round),
       voices: bundle.voiceSegments.filter((v) => v.round === round),
       shots: bundle.shots.filter((s) => s.round === round),
-      flicks: bundle.flicks.filter((f) => f.round === round)
+      flicks: bundle.flicks.filter((f) => f.round === round),
+      pauses: (bundle.pauseSegments ?? []).filter((p) => p.round === round)
     };
   },
 

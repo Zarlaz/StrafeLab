@@ -114,12 +114,19 @@ public sealed class CsDemoAnalyzer
         var roundHabits = new List<PlayerRoundHabit>(512);
         var roundEconomies = new List<RoundEconomyInfo>(32);
         var playerRoundEconomies = new List<PlayerRoundEconomy>(256);
+        var pauseSegments = new List<MatchPauseSegment>(16);
         var roundStartCashByPlayer = new Dictionary<ulong, int>();
         var roundCarryOverEquipByPlayer = new Dictionary<ulong, int>();
         var roundFreezeEconByPlayer = new Dictionary<ulong, (string Side, int CashStart, int CashSpent, int CashRemaining, int EquipValue, int CarriedOverEquipValue, string TeamBuyType)>();
         var roundDamageByPlayer = new Dictionary<ulong, int>();
         var roundKillsByPlayer = new Dictionary<ulong, int>();
         int currentRoundEconomyIndex = -1;
+        string? activePauseType = null;
+        int activePauseStartTick = 0;
+        int activePauseRound = 0;
+        bool capturedPauseAnchorFrame = false;
+        bool roundEndRecordedForCurrentRound = false;
+        int maxCompletedRound = 0;
         var voiceDir = decodeVoiceInMemory
             ? string.Empty
             : Path.Combine(
@@ -211,9 +218,183 @@ public sealed class CsDemoAnalyzer
             return res;
         }
 
+        bool IsLiveMatchState()
+        {
+            var gr = demo.GameRules;
+            if (gr is null) return true;
+            if (gr.WarmupPeriod) return false;
+            if (gr.CSGamePhase == CSGamePhase.MatchEnded) return false;
+            return true;
+        }
+
+        string? GetActivePauseType()
+        {
+            var gr = demo.GameRules;
+            if (gr is null) return null;
+            if (gr.CTTimeOutActive) return "TacticalCT";
+            if (gr.TerroristTimeOutActive) return "TacticalT";
+            if (gr.TechnicalTimeOut) return "Technical";
+            if (gr.MatchWaitingForResume || gr.GamePaused) return "AdminPause";
+            return null;
+        }
+
+        static string FormatPauseLabel(string pauseType) => pauseType switch
+        {
+            "TacticalCT" => "CT Tactical Timeout",
+            "TacticalT" => "T Tactical Timeout",
+            "Technical" => "Technical Pause",
+            _ => "Admin Pause"
+        };
+
+        void CloseActivePause(int endTick)
+        {
+            if (activePauseType is null) return;
+            double durSec = Math.Max(0.0, (endTick - activePauseStartTick) / 64.0);
+            if (durSec >= 2.0 && activePauseRound > 0)
+            {
+                double rounded = Math.Round(durSec, 1);
+                pauseSegments.Add(new MatchPauseSegment(
+                    activePauseRound,
+                    activePauseStartTick,
+                    endTick,
+                    rounded,
+                    activePauseType));
+                string durText = rounded >= 60.0
+                    ? $"{(int)(rounded / 60)}m {(int)(rounded % 60)}s"
+                    : $"{Math.Round(rounded)}s";
+                timelineEvents.Add(new MatchTimelineEvent
+                {
+                    Round = activePauseRound,
+                    Tick = activePauseStartTick,
+                    EventType = MatchEventType.Pause,
+                    Summary = $"{FormatPauseLabel(activePauseType)} ({durText})"
+                });
+            }
+            activePauseType = null;
+            capturedPauseAnchorFrame = false;
+        }
+
+        void UpdatePauseState(int tick)
+        {
+            if (currentRound <= 0 || !IsLiveMatchState())
+            {
+                CloseActivePause(tick);
+                return;
+            }
+            string? nowPause = GetActivePauseType();
+            if (nowPause != activePauseType)
+            {
+                CloseActivePause(tick);
+                if (nowPause is not null)
+                {
+                    activePauseType = nowPause;
+                    activePauseStartTick = tick;
+                    activePauseRound = currentRound;
+                    capturedPauseAnchorFrame = false;
+                }
+            }
+        }
+
+        void ResetMatchState()
+        {
+            allShots.Clear();
+            allFlicks.Clear();
+            allDuels.Clear();
+            pendingEngagements.Clear();
+            replayRounds.Clear();
+            timelineEvents.Clear();
+            replayUtilities.Clear();
+            replayBlinds.Clear();
+            roundHabits.Clear();
+            roundEconomies.Clear();
+            playerRoundEconomies.Clear();
+            pauseSegments.Clear();
+            currentRoundFrames.Clear();
+            playerKills.Clear();
+            playerDeaths.Clear();
+            playerAssists.Clear();
+            playerFlashAssists.Clear();
+            playerDamage.Clear();
+            playerKastRounds.Clear();
+            playerRoundsPlayed.Clear();
+            playerClutchesWon.Clear();
+            roundParticipants.Clear();
+            roundKillOrAssist.Clear();
+            roundDeaths.Clear();
+            roundTradedVictims.Clear();
+            roundStartCashByPlayer.Clear();
+            roundCarryOverEquipByPlayer.Clear();
+            roundFreezeEconByPlayer.Clear();
+            roundDamageByPlayer.Clear();
+            roundKillsByPlayer.Clear();
+            blindEnemyCount.Clear();
+            blindEnemySec.Clear();
+            teamFlashCount.Clear();
+            selfFlashCount.Clear();
+            tradeKillCount.Clear();
+            untradedDeathCount.Clear();
+            unusedUtilOnDeath.Clear();
+            lastKnownUtilityValue.Clear();
+            lastVisibleTick.Clear();
+            sightWindows.Clear();
+            ttdSamplesByPlayer.Clear();
+            recentDeathsThisRound.Clear();
+            burstShotCountByPlayer.Clear();
+            tapCountByPlayer.Clear();
+            burstCountByPlayer.Clear();
+            sprayCountByPlayer.Clear();
+            lastShotTickByPlayer.Clear();
+            currentRound = 0;
+            maxCompletedRound = 0;
+            ctScore = 0;
+            tScore = 0;
+            ctLossStreak = 0;
+            tLossStreak = 0;
+            isFreezeTime = true;
+            openingDuelRecordedThisRound = false;
+            roundKastCommitted = false;
+            roundEndRecordedForCurrentRound = false;
+            clutchCandidateCt = 0;
+            clutchCandidateT = 0;
+            currentRoundEconomyIndex = -1;
+            activePauseType = null;
+            capturedPauseAnchorFrame = false;
+        }
+
+        void RollbackAbortedRound(int targetRound)
+        {
+            allShots.RemoveAll(s => s.Round >= targetRound);
+            allFlicks.RemoveAll(f => f.Round >= targetRound);
+            allDuels.RemoveAll(d => d.Round >= targetRound);
+            pendingEngagements.RemoveAll(pe => pe.Round >= targetRound);
+            replayRounds.RemoveAll(rr => rr.Round >= targetRound);
+            timelineEvents.RemoveAll(te => te.Round >= targetRound);
+            replayUtilities.RemoveAll(u => u.Round >= targetRound);
+            replayBlinds.RemoveAll(b => b.Round >= targetRound);
+            roundHabits.RemoveAll(h => h.Round >= targetRound);
+            roundEconomies.RemoveAll(ec => ec.Round >= targetRound);
+            playerRoundEconomies.RemoveAll(pe => pe.Round >= targetRound);
+            pauseSegments.RemoveAll(ps => ps.Round >= targetRound);
+            currentRoundFrames.Clear();
+            roundParticipants.Clear();
+            roundKillOrAssist.Clear();
+            roundDeaths.Clear();
+            roundTradedVictims.Clear();
+            recentDeathsThisRound.Clear();
+            burstShotCountByPlayer.Clear();
+            tapCountByPlayer.Clear();
+            burstCountByPlayer.Clear();
+            sprayCountByPlayer.Clear();
+            roundKastCommitted = false;
+            roundEndRecordedForCurrentRound = false;
+            currentRoundEconomyIndex = -1;
+            activePauseType = null;
+            capturedPauseAnchorFrame = false;
+        }
+
         void SampleAllPlayers()
         {
-            if (demo.GameRules?.WarmupPeriod == true)
+            if (!IsLiveMatchState())
                 return;
 
             int tick = demo.CurrentDemoTick.Value;
@@ -221,7 +402,10 @@ public sealed class CsDemoAnalyzer
                 return;
             lastSampledTick = tick;
 
-            bool doHeavySample = (tick - lastHeavySampleTick) >= 16;
+            UpdatePauseState(tick);
+            bool isPaused = activePauseType is not null;
+
+            bool doHeavySample = !isPaused && (tick - lastHeavySampleTick) >= 16;
             if (doHeavySample)
             {
                 lastHeavySampleTick = tick;
@@ -229,7 +413,16 @@ public sealed class CsDemoAnalyzer
             }
 
             int effectiveInterval = currentRound > 24 ? 12 : ReplayFrameIntervalTicks;
-            bool captureReplayFrame = currentRound > 0 && (tick - lastReplayCaptureTick) >= effectiveInterval;
+            bool captureReplayFrame;
+            if (isPaused)
+            {
+                captureReplayFrame = currentRound > 0 && !capturedPauseAnchorFrame;
+                if (captureReplayFrame) capturedPauseAnchorFrame = true;
+            }
+            else
+            {
+                captureReplayFrame = currentRound > 0 && (tick - lastReplayCaptureTick) >= effectiveInterval;
+            }
             List<ReplayPlayerState>? framePlayers = null;
             if (captureReplayFrame)
             {
@@ -679,13 +872,39 @@ public sealed class CsDemoAnalyzer
             }
         };
 
+        demo.Source1GameEvents.BeginNewMatch += _ =>
+        {
+            if ((demo.GameRules?.TotalRoundsPlayed ?? 0) == 0)
+                ResetMatchState();
+        };
+
         demo.Source1GameEvents.RoundStart += _ =>
         {
-            if (demo.GameRules?.WarmupPeriod == true) return;
+            if (!IsLiveMatchState()) return;
             int tick = demo.CurrentDemoTick.Value;
-            FlushCurrentReplayRound(tick);
-            currentRound++;
+            CloseActivePause(tick);
+
+            int serverCompleted = demo.GameRules?.TotalRoundsPlayed ?? maxCompletedRound;
+            int authoritativeRound = serverCompleted + 1;
+
+            if (authoritativeRound == 1 && currentRound >= 1 && (allDuels.Count > 0 || allShots.Count > 0 || replayRounds.Count > 0 || ctScore + tScore > 0))
+            {
+                // FACEIT knife round or pre-live restart ended -> wipe pre-live data cleanly
+                ResetMatchState();
+            }
+            else if (authoritativeRound <= currentRound)
+            {
+                // Mid-match round restart or FACEIT round backup restore -> discard aborted attempt
+                RollbackAbortedRound(authoritativeRound);
+            }
+            else
+            {
+                FlushCurrentReplayRound(tick);
+            }
+
+            currentRound = authoritativeRound;
             isFreezeTime = true;
+            roundEndRecordedForCurrentRound = false;
             currentRoundStartTick = tick;
             lastReplayCaptureTick = tick - ReplayFrameIntervalTicks;
             openingDuelRecordedThisRound = false;
@@ -736,7 +955,8 @@ public sealed class CsDemoAnalyzer
         demo.Source1GameEvents.RoundFreezeEnd += _ =>
         {
             isFreezeTime = false;
-            if (demo.GameRules?.WarmupPeriod == true || currentRound <= 0) return;
+            if (!IsLiveMatchState() || currentRound <= 0) return;
+            CloseActivePause(demo.CurrentDemoTick.Value);
             int ctEquip = 0, tEquip = 0;
             int ctAlive = 0, tAlive = 0;
             int ctCashStart = 0, tCashStart = 0;
@@ -821,8 +1041,11 @@ public sealed class CsDemoAnalyzer
 
         demo.Source1GameEvents.RoundEnd += e =>
         {
-            if (demo.GameRules?.WarmupPeriod == true) return;
+            if (!IsLiveMatchState() || currentRound <= 0 || roundEndRecordedForCurrentRound) return;
+            roundEndRecordedForCurrentRound = true;
+            maxCompletedRound = Math.Max(maxCompletedRound, currentRound);
             int tick = demo.CurrentDemoTick.Value;
+            CloseActivePause(tick);
             // CS2 TeamNumber: 2 = T, 3 = CT
             string winnerLabel = "Draw";
             if (e.Winner == 3)
@@ -1325,7 +1548,7 @@ public sealed class CsDemoAnalyzer
         demo.Source1GameEvents.PlayerHurt += e =>
         {
             var attacker = e.Attacker;
-            if (attacker is null || attacker.SteamID == 0 || demo.GameRules?.WarmupPeriod == true) return;
+            if (attacker is null || attacker.SteamID == 0 || !IsLiveMatchState() || currentRound <= 0) return;
 
             int tick = demo.CurrentDemoTick.Value;
             ulong sid = attacker.SteamID;
@@ -1408,7 +1631,7 @@ public sealed class CsDemoAnalyzer
 
             var victim = e.Player;
             var attacker = e.Attacker;
-            if (victim is null || victim.SteamID == 0 || demo.GameRules?.WarmupPeriod == true) return;
+            if (victim is null || victim.SteamID == 0 || !IsLiveMatchState() || currentRound <= 0) return;
 
             bool isOpening = !openingDuelRecordedThisRound;
             openingDuelRecordedThisRound = true;
@@ -1587,6 +1810,16 @@ public sealed class CsDemoAnalyzer
             mapName = demo.ServerInfo.MapName;
 
         FlushCurrentReplayRound(demo.CurrentDemoTick.Value);
+        CloseActivePause(demo.CurrentDemoTick.Value);
+
+        // Reconcile final team scores with authoritative server team entities when available
+        int serverCtScore = demo.TeamCounterTerrorist?.Score ?? 0;
+        int serverTScore = demo.TeamTerrorist?.Score ?? 0;
+        if (serverCtScore + serverTScore > 0)
+        {
+            ctScore = serverCtScore;
+            tScore = serverTScore;
+        }
 
         // Flush remaining confirmed engagements
         foreach (var pe in pendingEngagements)
@@ -1620,7 +1853,7 @@ public sealed class CsDemoAnalyzer
                 allDuels[i] = allDuels[i] with { MapName = mapName };
         }
 
-        int totalMatchRounds = Math.Max(1, Math.Max(currentRound, ctScore + tScore));
+        int totalMatchRounds = Math.Max(1, Math.Max(maxCompletedRound > 0 ? maxCompletedRound : currentRound, ctScore + tScore));
         var players = playerNames
             .Select(kvp =>
             {
@@ -1682,7 +1915,7 @@ public sealed class CsDemoAnalyzer
                 Source = source,
                 PlayedAt = playedAtUtc,
                 ParsedAt = DateTime.UtcNow,
-                TotalRounds = Math.Max(currentRound, ctScore + tScore),
+                TotalRounds = totalMatchRounds,
                 TargetSteamId = targetSteamId,
                 TargetPlayerName = targetName,
                 ScoreCt = ctScore,
@@ -1702,7 +1935,8 @@ public sealed class CsDemoAnalyzer
             VoiceSegments = voiceSegments,
             RoundHabits = roundHabits,
             RoundEconomies = roundEconomies,
-            PlayerRoundEconomies = playerRoundEconomies
+            PlayerRoundEconomies = playerRoundEconomies,
+            PauseSegments = pauseSegments
         };
     }
 

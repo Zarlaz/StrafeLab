@@ -14,7 +14,8 @@ public enum MatchEventType
     BombPlant = 3,
     BombDefuse = 4,
     RoundEnd = 5,
-    Utility = 6
+    Utility = 6,
+    Pause = 7
 }
 
 public enum UtilityType

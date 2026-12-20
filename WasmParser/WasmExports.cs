@@ -240,6 +240,7 @@ public sealed record CompactMatchBundle
     public List<PlayerRoundHabit> RoundHabits { get; init; } = new();
     public List<RoundEconomyInfo> RoundEconomies { get; init; } = new();
     public List<PlayerRoundEconomy> PlayerRoundEconomies { get; init; } = new();
+    public List<MatchPauseSegment> PauseSegments { get; init; } = new();
 
     public static CompactMatchBundle From(ParsedMatchBundle b)
     {
@@ -315,7 +316,8 @@ public sealed record CompactMatchBundle
             VoiceSegments = b.VoiceSegments,
             RoundHabits = b.RoundHabits,
             RoundEconomies = b.RoundEconomies,
-            PlayerRoundEconomies = b.PlayerRoundEconomies
+            PlayerRoundEconomies = b.PlayerRoundEconomies,
+            PauseSegments = b.PauseSegments
         };
     }
 }

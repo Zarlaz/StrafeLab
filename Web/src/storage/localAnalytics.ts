@@ -17,6 +17,7 @@ import type {
   MatchEconomySummary,
   MatchHalfScores,
   MatchHighlight,
+  MatchPauseSegment,
   MatchRecord,
   MatchTrendPoint,
   OverviewMetrics,
@@ -1451,6 +1452,13 @@ export function normalizeRawBundle(raw: any): { bundle: Omit<StoredMatchBundle, 
         survivedOnLoss: Boolean(pe.survivedOnLoss),
         teamBuyType: String(pe.teamBuyType ?? 'Full-Buy')
       })),
+      pauseSegments: (raw.pauseSegments ?? []).map((ps: any) => ({
+        round: Number(ps.round ?? 1),
+        startTick: Number(ps.startTick ?? 0),
+        endTick: Number(ps.endTick ?? 0),
+        durationSec: Number(ps.durationSec ?? 0),
+        pauseType: String(ps.pauseType ?? 'AdminPause')
+      })),
       roundWinners
     },
     voiceBlobs
@@ -1938,6 +1946,15 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
       roundHabits,
       roundEconomies,
       playerRoundEconomies,
+      pauseSegments: [
+        {
+          round: 8,
+          startTick: 8 * 4000 + 80,
+          endTick: 8 * 4000 + 80 + 1920,
+          durationSec: 30,
+          pauseType: 'TacticalCT'
+        }
+      ],
       roundWinners
     };
   });
@@ -2477,7 +2494,12 @@ export function buildMatchSummary(bundle: StoredMatchBundle, bookmarks: MatchBoo
   const kmMap = new Map<string, KillMatrixEntry>();
   const roundFeed: Record<string, RoundFeedEvent[]> = {};
   for (const ev of bundle.timelineEvents) {
-    if (ev.eventType === 'Kill' || ev.eventType === 'BombPlant' || ev.eventType === 'BombDefuse') {
+    if (
+      ev.eventType === 'Kill' ||
+      ev.eventType === 'BombPlant' ||
+      ev.eventType === 'BombDefuse' ||
+      ev.eventType === 'Pause'
+    ) {
       const rKey = String(ev.round);
       if (!roundFeed[rKey]) roundFeed[rKey] = [];
       roundFeed[rKey].push({
@@ -2515,6 +2537,39 @@ export function buildMatchSummary(bundle: StoredMatchBundle, bookmarks: MatchBoo
       kmMap.set(key, cur);
     }
   }
+  for (const ps of bundle.pauseSegments ?? []) {
+    const rKey = String(ps.round);
+    if (!roundFeed[rKey]) roundFeed[rKey] = [];
+    const alreadyHas = roundFeed[rKey].some((e) => e.eventType === 'Pause' && Math.abs(e.tick - ps.startTick) <= 128);
+    if (!alreadyHas) {
+      const label =
+        ps.pauseType === 'TacticalCT'
+          ? 'CT Tactical Timeout'
+          : ps.pauseType === 'TacticalT'
+            ? 'T Tactical Timeout'
+            : ps.pauseType === 'Technical'
+              ? 'Technical Pause'
+              : 'Admin Pause';
+      const durText =
+        ps.durationSec >= 60
+          ? `${Math.floor(ps.durationSec / 60)}m ${Math.round(ps.durationSec % 60)}s`
+          : `${Math.round(ps.durationSec)}s`;
+      roundFeed[rKey].push({
+        id: -ps.startTick,
+        round: ps.round,
+        tick: ps.startTick,
+        eventType: 'Pause',
+        actorSteamId: '0',
+        actorName: '',
+        targetSteamId: '0',
+        targetName: '',
+        weapon: ps.pauseType,
+        wasHeadshot: false,
+        isOpeningDuel: false,
+        summary: `${label} (${durText})`
+      });
+    }
+  }
   for (const rKey of Object.keys(roundFeed)) {
     roundFeed[rKey].sort((a, b) => a.tick - b.tick);
   }
@@ -2531,6 +2586,7 @@ export function buildMatchSummary(bundle: StoredMatchBundle, bookmarks: MatchBoo
     matchEconomy,
     killMatrix,
     roundFeed,
+    pauseSegments: bundle.pauseSegments ?? [],
     debrief: debrief.slice(0, 4),
     scoreboard,
     highlights: computeHighlights([bundle], undefined, 25),

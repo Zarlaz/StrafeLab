@@ -1,15 +1,21 @@
 import type {
+  BuyDisciplineEvent,
+  BuyMatchupCell,
   BuyTierStat,
   CalloutZoneStat,
   ChemistryPair,
   DeathDiagnosisItem,
   DuelEvent,
+  EconomyAnalyticsResponse,
   FlickEvent,
   HabitLabMetrics,
+  KillMatrixEntry,
   MapPoolStat,
   MatchBookmark,
   MatchCardSummary,
   MatchDebriefItem,
+  MatchEconomySummary,
+  MatchHalfScores,
   MatchHighlight,
   MatchRecord,
   MatchTrendPoint,
@@ -17,8 +23,11 @@ import type {
   ParsedPlayerInfo,
   PersonalRecordsSummary,
   PlayerDetailedStats,
+  PlayerRoundEconomy,
   ReplayBlindEvent,
   ReplayUtilityEvent,
+  RoundEconomyInfo,
+  RoundFeedEvent,
   ScoreBreakdown,
   SessionFatiguePoint,
   ShotEvent,
@@ -1232,6 +1241,8 @@ export function normalizeRawBundle(raw: any): { bundle: Omit<StoredMatchBundle, 
         scoreT,
         matchResult,
         totalRounds: Number(m.totalRounds ?? roundsList.length),
+        targetSteamId: m.targetSteamId ? String(m.targetSteamId) : undefined,
+        targetPlayerName: m.targetPlayerName ? String(m.targetPlayerName) : undefined,
         customNote,
         dropdownLabel: customNote ? `${baseLabel} — ${customNote}` : baseLabel
       },
@@ -1408,7 +1419,37 @@ export function normalizeRawBundle(raw: any): { bundle: Omit<StoredMatchBundle, 
         ctEquipValue: Number(ec.ctEquipValue ?? 0),
         tEquipValue: Number(ec.tEquipValue ?? 0),
         ctBuyType: String(ec.ctBuyType ?? 'Full-Buy'),
-        tBuyType: String(ec.tBuyType ?? 'Full-Buy')
+        tBuyType: String(ec.tBuyType ?? 'Full-Buy'),
+        isOvertime: ec.isOvertime !== undefined ? Boolean(ec.isOvertime) : Number(ec.round ?? 1) >= 25,
+        winnerSide: ec.winnerSide ? String(ec.winnerSide) : undefined,
+        winReason: ec.winReason ? String(ec.winReason) : undefined,
+        ctAliveAtFreezeEnd: ec.ctAliveAtFreezeEnd !== undefined ? Number(ec.ctAliveAtFreezeEnd) : undefined,
+        tAliveAtFreezeEnd: ec.tAliveAtFreezeEnd !== undefined ? Number(ec.tAliveAtFreezeEnd) : undefined,
+        ctCashStart: ec.ctCashStart !== undefined ? Number(ec.ctCashStart) : undefined,
+        tCashStart: ec.tCashStart !== undefined ? Number(ec.tCashStart) : undefined,
+        ctCashSpent: ec.ctCashSpent !== undefined ? Number(ec.ctCashSpent) : undefined,
+        tCashSpent: ec.tCashSpent !== undefined ? Number(ec.tCashSpent) : undefined,
+        ctSavedPlayers: ec.ctSavedPlayers !== undefined ? Number(ec.ctSavedPlayers) : undefined,
+        tSavedPlayers: ec.tSavedPlayers !== undefined ? Number(ec.tSavedPlayers) : undefined,
+        ctSavedEquipValue: ec.ctSavedEquipValue !== undefined ? Number(ec.ctSavedEquipValue) : undefined,
+        tSavedEquipValue: ec.tSavedEquipValue !== undefined ? Number(ec.tSavedEquipValue) : undefined,
+        ctLossStreak: ec.ctLossStreak !== undefined ? Number(ec.ctLossStreak) : undefined,
+        tLossStreak: ec.tLossStreak !== undefined ? Number(ec.tLossStreak) : undefined
+      })),
+      playerRoundEconomies: (raw.playerRoundEconomies ?? []).map((pe: any) => ({
+        round: Number(pe.round ?? 1),
+        steamId: String(pe.steamId ?? '0'),
+        side: String(pe.side ?? 'CT').toUpperCase(),
+        cashStart: Number(pe.cashStart ?? 0),
+        cashSpent: Number(pe.cashSpent ?? 0),
+        cashRemaining: Number(pe.cashRemaining ?? 0),
+        equipValue: Number(pe.equipValue ?? 0),
+        carriedOverEquipValue: Number(pe.carriedOverEquipValue ?? 0),
+        damageDealt: Number(pe.damageDealt ?? 0),
+        kills: Number(pe.kills ?? 0),
+        died: Boolean(pe.died),
+        survivedOnLoss: Boolean(pe.survivedOnLoss),
+        teamBuyType: String(pe.teamBuyType ?? 'Full-Buy')
       })),
       roundWinners
     },
@@ -1725,6 +1766,129 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
       minute: '2-digit'
     });
 
+    // Generate full-match round winners, RoundEconomyInfo, and PlayerRoundEconomy across all rounds
+    const roundEconomies: RoundEconomyInfo[] = [];
+    const playerRoundEconomies: PlayerRoundEconomy[] = [];
+    let ctWinsRem = cfg.ct;
+    let tWinsRem = cfg.t;
+    let ctLossStreak = 0;
+    let tLossStreak = 0;
+    const winReasonsCt = ['Elimination', 'BombDefused', 'Elimination', 'Time'];
+    const winReasonsT = ['Elimination', 'BombExploded', 'Elimination', 'BombExploded'];
+
+    for (let r = 1; r <= totalRounds; r++) {
+      const roundsLeft = totalRounds - r + 1;
+      let winnerNum: number;
+      if (ctWinsRem <= 0) winnerNum = 2;
+      else if (tWinsRem <= 0) winnerNum = 3;
+      else if (ctWinsRem >= roundsLeft) winnerNum = 3;
+      else if (tWinsRem >= roundsLeft) winnerNum = 2;
+      else winnerNum = rand() < ctWinsRem / roundsLeft ? 3 : 2;
+
+      if (winnerNum === 3) ctWinsRem--;
+      else tWinsRem--;
+      roundWinners[String(r)] = winnerNum;
+      const winnerSide = winnerNum === 3 ? 'CT' : 'T';
+      const winReason =
+        winnerNum === 3 ? winReasonsCt[r % winReasonsCt.length] : winReasonsT[r % winReasonsT.length];
+
+      const isPistol = r === 1 || r === 13;
+      const isSecond = r === 2 || r === 14;
+      const pickBuy = (isCt: boolean, lossStk: number, prevWon: boolean) => {
+        if (isPistol) return { buy: 'Pistol', avg: 800 };
+        if (isSecond) return prevWon ? { buy: 'Force', avg: 3100 } : { buy: 'Eco', avg: 650 };
+        if (lossStk >= 2) return { buy: 'Eco', avg: 750 };
+        if (lossStk === 1 && rand() < 0.55) return { buy: 'Force', avg: isCt ? 2600 : 2400 };
+        return { buy: 'Full-Buy', avg: isCt ? 4500 : 4100 };
+      };
+
+      const ctPrevWon = r > 1 && roundWinners[String(r - 1)] === 3;
+      const tPrevWon = r > 1 && roundWinners[String(r - 1)] === 2;
+      const ctB = pickBuy(true, ctLossStreak, ctPrevWon);
+      const tB = pickBuy(false, tLossStreak, tPrevWon);
+
+      const ctEquipValue = Math.round(ctB.avg * 5 + (rand() - 0.5) * 1400);
+      const tEquipValue = Math.round(tB.avg * 5 + (rand() - 0.5) * 1400);
+      const ctCashStart = isPistol ? 4000 : ctB.buy === 'Full-Buy' ? 24500 : ctB.buy === 'Force' ? 14500 : 10500;
+      const tCashStart = isPistol ? 4000 : tB.buy === 'Full-Buy' ? 23500 : tB.buy === 'Force' ? 13500 : 10000;
+      const ctCashSpent = isPistol ? 3600 : Math.min(ctCashStart, Math.round(ctEquipValue * 0.78));
+      const tCashSpent = isPistol ? 3600 : Math.min(tCashStart, Math.round(tEquipValue * 0.78));
+
+      const ctSavedPlayers = winnerNum === 2 && ctB.buy === 'Full-Buy' && r % 3 === 0 ? 2 : winnerNum === 2 && r % 4 === 0 ? 1 : 0;
+      const tSavedPlayers = winnerNum === 3 && tB.buy === 'Full-Buy' && r % 3 === 1 ? 1 : 0;
+      const ctSavedEquipValue = ctSavedPlayers * 4100;
+      const tSavedEquipValue = tSavedPlayers * 3700;
+
+      roundEconomies.push({
+        round: r,
+        ctEquipValue,
+        tEquipValue,
+        ctBuyType: ctB.buy,
+        tBuyType: tB.buy,
+        isOvertime: r >= 25,
+        winnerSide,
+        winReason,
+        ctAliveAtFreezeEnd: 5,
+        tAliveAtFreezeEnd: 5,
+        ctCashStart,
+        tCashStart,
+        ctCashSpent,
+        tCashSpent,
+        ctSavedPlayers,
+        tSavedPlayers,
+        ctSavedEquipValue,
+        tSavedEquipValue,
+        ctLossStreak,
+        tLossStreak
+      });
+
+      const isSecondHalf = r >= 13 && r <= 24;
+      for (let pIdx = 0; pIdx < roster.length; pIdx++) {
+        const pl = roster[pIdx];
+        const sideNum = isSecondHalf ? (pl.side === 3 ? 2 : 3) : pl.side;
+        const sideStr = sideNum === 3 ? 'CT' : 'T';
+        const teamBuy = sideNum === 3 ? ctB.buy : tB.buy;
+        const baseAvg = sideNum === 3 ? ctB.avg : tB.avg;
+        const teamLost = sideNum !== winnerNum;
+        const isTarget = pIdx === 0;
+        const ecoBreak = isTarget && teamBuy === 'Eco' && r === 4;
+        const cashStart = Math.round((sideNum === 3 ? ctCashStart : tCashStart) / 5);
+        const cashSpent = ecoBreak ? 2150 : Math.round((sideNum === 3 ? ctCashSpent : tCashSpent) / 5);
+        const cashRemaining = ecoBreak ? 1150 : Math.max(0, cashStart - cashSpent);
+        const equipValue = ecoBreak ? 2450 : Math.max(200, Math.round(baseAvg + (rand() - 0.5) * 600));
+        const carriedOverEquipValue = r > 1 && rand() < 0.3 ? Math.round(equipValue * 0.6) : 0;
+        const zeroImpactDeath = isTarget && teamBuy === 'Full-Buy' && r === 9;
+        const died = zeroImpactDeath ? true : teamLost ? !(pIdx === 1 && (sideNum === 3 ? ctSavedPlayers : tSavedPlayers) > 0) : rand() < 0.42;
+        const survivedOnLoss = teamLost && !died;
+        const kills = zeroImpactDeath ? 0 : rand() < (isTarget ? 0.55 : 0.45) ? (rand() < 0.25 ? 2 : 1) : 0;
+        const damageDealt = zeroImpactDeath ? 0 : kills > 0 ? kills * 95 + Math.round(rand() * 35) : Math.round(rand() * 75);
+
+        playerRoundEconomies.push({
+          round: r,
+          steamId: pl.steamId,
+          side: sideStr,
+          cashStart,
+          cashSpent,
+          cashRemaining,
+          equipValue,
+          carriedOverEquipValue,
+          damageDealt,
+          kills,
+          died,
+          survivedOnLoss,
+          teamBuyType: teamBuy
+        });
+      }
+
+      if (winnerNum === 3) {
+        ctLossStreak = 0;
+        tLossStreak++;
+      } else {
+        tLossStreak = 0;
+        ctLossStreak++;
+      }
+    }
+
     return {
       match: {
         id: 0,
@@ -1735,6 +1899,8 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
         playedAt,
         playedAtLocalText,
         source: 'Premier',
+        targetSteamId: roster[0].steamId,
+        targetPlayerName: roster[0].name,
         scoreCt: cfg.ct,
         scoreT: cfg.t,
         matchResult: cfg.res,
@@ -1770,23 +1936,461 @@ export function generateSyntheticSampleBundles(): Omit<StoredMatchBundle, 'id'>[
       chatMessages: [],
       voiceSegments: [],
       roundHabits,
+      roundEconomies,
+      playerRoundEconomies,
       roundWinners
     };
   });
 }
 
+function resolveWinnerSide(ec: RoundEconomyInfo, roundWinners: Record<string, number>): 'CT' | 'T' | '' {
+  const ws = (ec.winnerSide || '').toUpperCase();
+  if (ws === 'CT' || ws === 'T') return ws;
+  const w = roundWinners[String(ec.round)];
+  if (w === 3) return 'CT';
+  if (w === 2) return 'T';
+  return '';
+}
+
+function inferPlayerSideForRound(bundle: StoredMatchBundle, sid: string, round: number): 'CT' | 'T' {
+  const pe = bundle.playerRoundEconomies?.find((p) => p.round === round && p.steamId === sid);
+  if (pe) return pe.side.toUpperCase() === 'T' ? 'T' : 'CT';
+  const duel = bundle.duels.find((d) => d.round === round && d.playerSteamId === sid);
+  if (duel) return (duel.side || '').toUpperCase() === 'T' ? 'T' : 'CT';
+  const pl = bundle.players.find((p) => p.steamId === sid);
+  const finalSide: 'CT' | 'T' = pl?.finalTeam === 2 ? 'T' : 'CT';
+  const total = bundle.match.totalRounds || 24;
+  // In CS2 MR12, players swap at R13; if match ended in 2nd half (R13-R24), 1st half was opposite of finalTeam
+  if (total >= 13 && round <= 12) return finalSide === 'CT' ? 'T' : 'CT';
+  return finalSide;
+}
+
+export function isEcoBreaker(pe: PlayerRoundEconomy): boolean {
+  return pe.teamBuyType === 'Eco' && pe.cashSpent > 1500 && pe.cashRemaining < 2000;
+}
+
+export function isUnderBuy(pe: PlayerRoundEconomy): boolean {
+  return pe.teamBuyType === 'Full-Buy' && pe.cashStart >= 4000 && pe.equipValue < 2500;
+}
+
+export function isZeroImpactExpensiveDeath(pe: PlayerRoundEconomy): boolean {
+  return pe.equipValue >= 4000 && pe.died && pe.damageDealt === 0;
+}
+
+export function computeEconomyAnalytics(
+  bundles: StoredMatchBundle[],
+  steamId?: string,
+  timeframe?: string,
+  sideFilter: 'ALL' | 'CT' | 'T' = 'ALL'
+): EconomyAnalyticsResponse {
+  const list = filterByTimeframe(bundles, timeframe);
+  const explicitSid = steamId && steamId !== 'all' ? steamId : '';
+
+  let resolvedTargetLabel = 'Match Target Player (per match)';
+  if (explicitSid) {
+    const found = list.flatMap((b) => b.players).find((p) => p.steamId === explicitSid);
+    resolvedTargetLabel = found?.name || explicitSid;
+  }
+
+  const tiers = ['Pistol', 'Eco', 'Force', 'Full-Buy'];
+  const matrixAcc = new Map<string, { rounds: number; wins: number }>();
+  for (const yb of tiers) {
+    for (const eb of tiers) {
+      matrixAcc.set(`${yb}__${eb}`, { rounds: 0, wins: 0 });
+    }
+  }
+
+  let legacyMatchesCount = 0;
+  let totalRounds = 0;
+  let totalWins = 0;
+  let fullBuyRounds = 0;
+  let fullBuyWins = 0;
+  let antiEcoRounds = 0;
+  let antiEcoWins = 0;
+  let ecoForceUpsetRounds = 0;
+  let ecoForceUpsetWins = 0;
+
+  let pistolRounds = 0;
+  let pistolWins = 0;
+  let conversionOpportunities = 0;
+  let conversionWins = 0;
+  let forceStealOpportunities = 0;
+  let forceStealWins = 0;
+  let bonusRoundOpportunities = 0;
+  let bonusRoundWins = 0;
+
+  let lostRounds = 0;
+  let roundsWithSave = 0;
+  let totalSavedPlayers = 0;
+  let totalSavedEquipValue = 0;
+  let nextRoundAfterSaveTotal = 0;
+  let nextRoundAfterSaveWins = 0;
+  let nextRoundAfterWipeTotal = 0;
+  let nextRoundAfterWipeWins = 0;
+
+  let discRoundsTracked = 0;
+  let ecoRounds = 0;
+  let ecoBreakerCount = 0;
+  let fullBuyDiscRounds = 0;
+  let underBuyCount = 0;
+  let totalCashSpent = 0;
+  let totalDamageDealt = 0;
+  let totalKills = 0;
+  let expensiveRounds = 0;
+  let zeroImpactExpensiveDeaths = 0;
+  const recentFlags: BuyDisciplineEvent[] = [];
+
+  for (const b of list) {
+    const economies = b.roundEconomies ?? [];
+    const playerEcons = b.playerRoundEconomies ?? [];
+    const hasDetailed = playerEcons.length > 0;
+    if (!hasDetailed) legacyMatchesCount++;
+
+    const targetSid = explicitSid || b.match.targetSteamId || b.players[0]?.steamId || '';
+    if (!targetSid || economies.length === 0) continue;
+
+    const econByRound = new Map<number, RoundEconomyInfo>();
+    for (const ec of economies) econByRound.set(ec.round, ec);
+
+    const outcomeByRound = new Map<number, { side: 'CT' | 'T'; won: boolean; savedCount: number }>();
+
+    for (const ec of economies) {
+      const winnerSide = resolveWinnerSide(ec, b.roundWinners ?? {});
+      if (!winnerSide) continue;
+      const mySide = inferPlayerSideForRound(b, targetSid, ec.round);
+      const won = winnerSide === mySide;
+      const savedCount = mySide === 'CT' ? (ec.ctSavedPlayers ?? 0) : (ec.tSavedPlayers ?? 0);
+      const savedEquip = mySide === 'CT' ? (ec.ctSavedEquipValue ?? 0) : (ec.tSavedEquipValue ?? 0);
+      outcomeByRound.set(ec.round, { side: mySide, won, savedCount });
+
+      if (sideFilter !== 'ALL' && mySide !== sideFilter) continue;
+
+      const yourBuy = mySide === 'CT' ? ec.ctBuyType : ec.tBuyType;
+      const enemyBuy = mySide === 'CT' ? ec.tBuyType : ec.ctBuyType;
+
+      totalRounds++;
+      if (won) totalWins++;
+
+      const key = `${yourBuy}__${enemyBuy}`;
+      const cell = matrixAcc.get(key);
+      if (cell) {
+        cell.rounds++;
+        if (won) cell.wins++;
+      }
+
+      if (yourBuy === 'Full-Buy') {
+        fullBuyRounds++;
+        if (won) fullBuyWins++;
+      }
+      if ((yourBuy === 'Full-Buy' || yourBuy === 'Force') && enemyBuy === 'Eco') {
+        antiEcoRounds++;
+        if (won) antiEcoWins++;
+      }
+      if ((yourBuy === 'Eco' || yourBuy === 'Force') && enemyBuy === 'Full-Buy') {
+        ecoForceUpsetRounds++;
+        if (won) ecoForceUpsetWins++;
+      }
+
+      if (ec.round === 1 || ec.round === 13) {
+        pistolRounds++;
+        if (won) pistolWins++;
+      }
+
+      if (!won && hasDetailed) {
+        lostRounds++;
+        if (savedCount > 0) {
+          roundsWithSave++;
+          totalSavedPlayers += savedCount;
+          totalSavedEquipValue += savedEquip;
+        }
+      }
+    }
+
+    // Conversion funnel & Save next-round impact (within same half)
+    for (const ec of economies) {
+      const cur = outcomeByRound.get(ec.round);
+      if (!cur) continue;
+      if (sideFilter !== 'ALL' && cur.side !== sideFilter) continue;
+
+      // R2 / R14 after pistol
+      if (ec.round === 2 || ec.round === 14) {
+        const prev = outcomeByRound.get(ec.round - 1);
+        if (prev) {
+          if (prev.won) {
+            conversionOpportunities++;
+            if (cur.won) conversionWins++;
+          } else {
+            forceStealOpportunities++;
+            if (cur.won) forceStealWins++;
+          }
+        }
+      }
+      // R3 / R15 bonus round after winning R1 and R2
+      if (ec.round === 3 || ec.round === 15) {
+        const r1 = outcomeByRound.get(ec.round - 2);
+        const r2 = outcomeByRound.get(ec.round - 1);
+        if (r1?.won && r2?.won) {
+          bonusRoundOpportunities++;
+          if (cur.won) bonusRoundWins++;
+        }
+      }
+
+      // Next-round impact after a loss (skip half boundaries R13 and R25)
+      if (hasDetailed && ec.round !== 1 && ec.round !== 13 && ec.round !== 25) {
+        const prev = outcomeByRound.get(ec.round - 1);
+        if (prev && !prev.won && prev.side === cur.side) {
+          if (prev.savedCount > 0) {
+            nextRoundAfterSaveTotal++;
+            if (cur.won) nextRoundAfterSaveWins++;
+          } else {
+            nextRoundAfterWipeTotal++;
+            if (cur.won) nextRoundAfterWipeWins++;
+          }
+        }
+      }
+    }
+
+    // Personal buy discipline
+    for (const pe of playerEcons) {
+      if (pe.steamId !== targetSid) continue;
+      const sideUpper = (pe.side || 'CT').toUpperCase() === 'T' ? 'T' : 'CT';
+      if (sideFilter !== 'ALL' && sideUpper !== sideFilter) continue;
+
+      discRoundsTracked++;
+      totalCashSpent += pe.cashSpent;
+      totalDamageDealt += pe.damageDealt;
+      totalKills += pe.kills;
+
+      if (pe.teamBuyType === 'Eco') {
+        ecoRounds++;
+        if (isEcoBreaker(pe)) {
+          ecoBreakerCount++;
+          if (recentFlags.length < 20) {
+            recentFlags.push({
+              matchId: b.id,
+              mapDisplayName: b.match.mapDisplayName,
+              round: pe.round,
+              side: sideUpper,
+              type: 'eco_breaker',
+              cashStart: pe.cashStart,
+              cashSpent: pe.cashSpent,
+              cashRemaining: pe.cashRemaining,
+              equipValue: pe.equipValue,
+              teamBuyType: pe.teamBuyType
+            });
+          }
+        }
+      }
+
+      if (pe.teamBuyType === 'Full-Buy') {
+        fullBuyDiscRounds++;
+        if (isUnderBuy(pe)) {
+          underBuyCount++;
+          if (recentFlags.length < 20) {
+            recentFlags.push({
+              matchId: b.id,
+              mapDisplayName: b.match.mapDisplayName,
+              round: pe.round,
+              side: sideUpper,
+              type: 'under_buy',
+              cashStart: pe.cashStart,
+              cashSpent: pe.cashSpent,
+              cashRemaining: pe.cashRemaining,
+              equipValue: pe.equipValue,
+              teamBuyType: pe.teamBuyType
+            });
+          }
+        }
+      }
+
+      if (pe.equipValue >= 4000) {
+        expensiveRounds++;
+        if (isZeroImpactExpensiveDeath(pe)) {
+          zeroImpactExpensiveDeaths++;
+          if (recentFlags.length < 20) {
+            recentFlags.push({
+              matchId: b.id,
+              mapDisplayName: b.match.mapDisplayName,
+              round: pe.round,
+              side: sideUpper,
+              type: 'zero_impact_death',
+              cashStart: pe.cashStart,
+              cashSpent: pe.cashSpent,
+              cashRemaining: pe.cashRemaining,
+              equipValue: pe.equipValue,
+              teamBuyType: pe.teamBuyType
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const matchupMatrix: BuyMatchupCell[] = [];
+  for (const yb of tiers) {
+    for (const eb of tiers) {
+      const v = matrixAcc.get(`${yb}__${eb}`)!;
+      matchupMatrix.push({
+        yourBuy: yb,
+        enemyBuy: eb,
+        rounds: v.rounds,
+        wins: v.wins,
+        winPct: pct(v.wins, v.rounds)
+      });
+    }
+  }
+
+  const syncEligibleRounds = ecoRounds + fullBuyDiscRounds;
+  const syncViolations = ecoBreakerCount + underBuyCount;
+  const buySyncPct =
+    syncEligibleRounds > 0 ? pct(Math.max(0, syncEligibleRounds - syncViolations), syncEligibleRounds) : 100;
+
+  return {
+    matchesAnalyzed: list.length,
+    legacyMatchesCount,
+    hasDetailedEconomy: list.length > 0 && legacyMatchesCount < list.length,
+    resolvedTargetLabel,
+    sideFilter,
+    totalRounds,
+    overallWinPct: pct(totalWins, totalRounds),
+    fullBuyWinPct: pct(fullBuyWins, fullBuyRounds),
+    fullBuyRounds,
+    antiEcoWinPct: pct(antiEcoWins, antiEcoRounds),
+    antiEcoRounds,
+    ecoForceUpsetPct: pct(ecoForceUpsetWins, ecoForceUpsetRounds),
+    ecoForceUpsetRounds,
+    matchupMatrix,
+    pistolConversion: {
+      pistolRounds,
+      pistolWins,
+      pistolWinPct: pct(pistolWins, pistolRounds),
+      conversionOpportunities,
+      conversionWins,
+      conversionPct: pct(conversionWins, conversionOpportunities),
+      forceStealOpportunities,
+      forceStealWins,
+      forceStealPct: pct(forceStealWins, forceStealOpportunities),
+      bonusRoundOpportunities,
+      bonusRoundWins,
+      bonusRoundPct: pct(bonusRoundWins, bonusRoundOpportunities)
+    },
+    saveImpact: {
+      lostRounds,
+      roundsWithSave,
+      saveRatePct: pct(roundsWithSave, lostRounds),
+      totalSavedPlayers,
+      totalSavedEquipValue,
+      avgSavedEquipPerLostRound: lostRounds > 0 ? Math.round(totalSavedEquipValue / lostRounds) : 0,
+      nextRoundAfterSaveTotal,
+      nextRoundAfterSaveWins,
+      nextRoundAfterSaveWinPct: pct(nextRoundAfterSaveWins, nextRoundAfterSaveTotal),
+      nextRoundAfterWipeTotal,
+      nextRoundAfterWipeWins,
+      nextRoundAfterWipeWinPct: pct(nextRoundAfterWipeWins, nextRoundAfterWipeTotal)
+    },
+    discipline: {
+      roundsTracked: discRoundsTracked,
+      ecoRounds,
+      ecoBreakerCount,
+      fullBuyRounds: fullBuyDiscRounds,
+      underBuyCount,
+      buySyncPct,
+      totalCashSpent,
+      totalDamageDealt,
+      totalKills,
+      damagePer1kSpent: totalCashSpent > 0 ? Math.round((totalDamageDealt / totalCashSpent) * 10000) / 10 : 0,
+      killsPer1kSpent: totalCashSpent > 0 ? Math.round((totalKills / totalCashSpent) * 100000) / 100 : 0,
+      expensiveRounds,
+      zeroImpactExpensiveDeaths,
+      zeroImpactExpensiveDeathPct: pct(zeroImpactExpensiveDeaths, expensiveRounds),
+      recentFlags
+    }
+  };
+}
+
 export function buildMatchSummary(bundle: StoredMatchBundle, bookmarks: MatchBookmark[]) {
-  const rounds = bundle.replayRoundNumbers?.length
+  const winnerRounds = Object.keys(bundle.roundWinners)
+    .map(Number)
+    .filter((n) => !Number.isNaN(n))
+    .sort((a, b) => a - b);
+  const econRounds = (bundle.roundEconomies ?? []).map((e) => e.round);
+  const replayRoundsList = bundle.replayRoundNumbers?.length
     ? bundle.replayRoundNumbers
-    : bundle.replayRounds.length > 0
-      ? bundle.replayRounds.map((r) => r.round)
-      : Object.keys(bundle.roundWinners).map(Number).filter((n) => !Number.isNaN(n)).sort((a, b) => a - b);
+    : bundle.replayRounds.map((r) => r.round);
+  const rounds = Array.from(new Set([...winnerRounds, ...econRounds, ...replayRoundsList])).sort((a, b) => a - b);
   const scoreboard = computeScoreboard([bundle], bundle.id);
   const meta = getMapMeta(bundle.match.mapName);
 
-  // Build Auto Post-Match Coaching Debrief (top 3 actionable takeaways)
+  // Half-by-half score splits (MR12: R1-12 1st half, R13-24 2nd half, R25+ OT)
+  const halfScores: MatchHalfScores = {
+    firstHalfCt: 0,
+    firstHalfT: 0,
+    secondHalfCt: 0,
+    secondHalfT: 0,
+    overtimeCt: 0,
+    overtimeT: 0,
+    hasOvertime: false
+  };
+  for (const r of rounds) {
+    const w = bundle.roundWinners[String(r)] ?? 0;
+    if (r <= 12) {
+      if (w === 3) halfScores.firstHalfCt++;
+      else if (w === 2) halfScores.firstHalfT++;
+    } else if (r <= 24) {
+      if (w === 3) halfScores.secondHalfCt++;
+      else if (w === 2) halfScores.secondHalfT++;
+    } else {
+      halfScores.hasOvertime = true;
+      if (w === 3) halfScores.overtimeCt++;
+      else if (w === 2) halfScores.overtimeT++;
+    }
+  }
+
+  // Enrich economies with winnerSide fallback for legacy demos
+  const economies: RoundEconomyInfo[] = (bundle.roundEconomies ?? []).map((ec) => ({
+    ...ec,
+    winnerSide: resolveWinnerSide(ec, bundle.roundWinners ?? {}) || ec.winnerSide
+  }));
+
+  const playerRoundEconomies = bundle.playerRoundEconomies ?? [];
+  const targetSid = bundle.match.targetSteamId || scoreboard[0]?.steamId || '';
+  const targetEcons = playerRoundEconomies.filter((pe) => pe.steamId === targetSid);
+  const ecoBreakerRounds = targetEcons.filter(isEcoBreaker).map((pe) => pe.round);
+  const zeroImpactExpensiveDeathRounds = targetEcons.filter(isZeroImpactExpensiveDeath).map((pe) => pe.round);
+
+  let pistolWinsCt = 0;
+  let pistolWinsT = 0;
+  let ecoForceUpsets = 0;
+  let ctSavedEquipValue = 0;
+  let tSavedEquipValue = 0;
+  for (const ec of economies) {
+    const ws = (ec.winnerSide || '').toUpperCase();
+    if (ec.round === 1 || ec.round === 13) {
+      if (ws === 'CT') pistolWinsCt++;
+      else if (ws === 'T') pistolWinsT++;
+    }
+    if ((ws === 'CT' && (ec.ctBuyType === 'Eco' || ec.ctBuyType === 'Force') && ec.tBuyType === 'Full-Buy') ||
+        (ws === 'T' && (ec.tBuyType === 'Eco' || ec.tBuyType === 'Force') && ec.ctBuyType === 'Full-Buy')) {
+      ecoForceUpsets++;
+    }
+    ctSavedEquipValue += ec.ctSavedEquipValue ?? 0;
+    tSavedEquipValue += ec.tSavedEquipValue ?? 0;
+  }
+
+  const matchEconomy: MatchEconomySummary = {
+    pistolWinsCt,
+    pistolWinsT,
+    ecoForceUpsets,
+    ctSavedEquipValue,
+    tSavedEquipValue,
+    ecoBreakerRounds,
+    zeroImpactExpensiveDeathRounds,
+    hasDetailedEconomy: playerRoundEconomies.length > 0
+  };
+
+  // Build Auto Post-Match Coaching Debrief (top 4 actionable takeaways)
   const debrief: MatchDebriefItem[] = [];
-  const focusPlayer = scoreboard[0];
+  const focusPlayer = scoreboard.find((p) => p.steamId === targetSid) ?? scoreboard[0];
   if (focusPlayer) {
     const pShots = bundle.shots.filter((s) => s.steamId === focusPlayer.steamId);
     const movingShots = pShots.filter((s) => s.isAbove34Pct);
@@ -1798,6 +2402,24 @@ export function buildMatchSummary(bundle: StoredMatchBundle, bookmarks: MatchBoo
         detail: `${focusPlayer.playerName} fired above 34% speed in ${movingShots.length}/${pShots.length} first-shot duels.`,
         round: sample?.round,
         tick: sample ? Math.max(0, sample.tick - 96) : undefined
+      });
+    }
+
+    if (ecoBreakerRounds.length > 0) {
+      debrief.push({
+        severity: 'leak',
+        title: `Eco-Break Buy (${ecoBreakerRounds.length} round${ecoBreakerRounds.length > 1 ? 's' : ''})`,
+        detail: `${focusPlayer.playerName} spent >$1.5k and dropped below $2k cash on team Eco (R${ecoBreakerRounds.join(', R')}).`,
+        round: ecoBreakerRounds[0]
+      });
+    }
+
+    if (zeroImpactExpensiveDeathRounds.length >= 2) {
+      debrief.push({
+        severity: 'leak',
+        title: `Wasted Full-Buys (${zeroImpactExpensiveDeathRounds.length} rounds)`,
+        detail: `${focusPlayer.playerName} died with $4k+ gear dealing 0 damage in R${zeroImpactExpensiveDeathRounds.join(', R')}.`,
+        round: zeroImpactExpensiveDeathRounds[0]
       });
     }
 
@@ -1851,13 +2473,65 @@ export function buildMatchSummary(bundle: StoredMatchBundle, bookmarks: MatchBoo
     }
   }
 
+  // Aggregate 1v1 Kill Matrix & chronological Round-by-Round Killfeed
+  const kmMap = new Map<string, KillMatrixEntry>();
+  const roundFeed: Record<string, RoundFeedEvent[]> = {};
+  for (const ev of bundle.timelineEvents) {
+    if (ev.eventType === 'Kill' || ev.eventType === 'BombPlant' || ev.eventType === 'BombDefuse') {
+      const rKey = String(ev.round);
+      if (!roundFeed[rKey]) roundFeed[rKey] = [];
+      roundFeed[rKey].push({
+        id: ev.id,
+        round: ev.round,
+        tick: ev.tick,
+        eventType: ev.eventType,
+        actorSteamId: ev.actorSteamId,
+        actorName: ev.actorName,
+        targetSteamId: ev.targetSteamId,
+        targetName: ev.targetName,
+        weapon: ev.weapon,
+        wasHeadshot: ev.wasHeadshot,
+        isOpeningDuel: ev.isOpeningDuel,
+        summary: ev.summary
+      });
+    }
+    if (
+      ev.eventType === 'Kill' &&
+      ev.actorSteamId &&
+      ev.targetSteamId &&
+      ev.actorSteamId !== '0' &&
+      ev.targetSteamId !== '0' &&
+      ev.actorSteamId !== ev.targetSteamId
+    ) {
+      const key = `${ev.actorSteamId}__${ev.targetSteamId}`;
+      const cur = kmMap.get(key) ?? {
+        attackerSteamId: ev.actorSteamId,
+        victimSteamId: ev.targetSteamId,
+        kills: 0,
+        headshots: 0
+      };
+      cur.kills++;
+      if (ev.wasHeadshot) cur.headshots++;
+      kmMap.set(key, cur);
+    }
+  }
+  for (const rKey of Object.keys(roundFeed)) {
+    roundFeed[rKey].sort((a, b) => a.tick - b.tick);
+  }
+  const killMatrix = Array.from(kmMap.values());
+
   return {
     match: bundle.match,
     map: meta,
     rounds,
     winners: bundle.roundWinners,
-    economies: bundle.roundEconomies ?? [],
-    debrief: debrief.slice(0, 3),
+    halfScores,
+    economies,
+    playerRoundEconomies,
+    matchEconomy,
+    killMatrix,
+    roundFeed,
+    debrief: debrief.slice(0, 4),
     scoreboard,
     highlights: computeHighlights([bundle], undefined, 25),
     bookmarks,

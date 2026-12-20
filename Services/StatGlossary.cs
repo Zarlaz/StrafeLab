@@ -83,6 +83,41 @@ public static class StatGlossary
             "Composure (10 pts)",
             "Measures whether your mechanical discipline breaks down when your team is losing consecutive rounds.",
             "Subtracts your normal-round Counter-Strafe % from your Counter-Strafe % in rounds entered on a 3+ round loss streak. Negative values indicate rushing shots while tilted."),
+
+        new(
+            "buy_sync",
+            "Buy-Sync Discipline",
+            "Economy & Buy Rounds",
+            "Measures how well you coordinate your buys with your team's economy—avoiding eco-breaking or under-buying on full-buy rounds.",
+            "Flags eco-breaking when your team is on Eco, you spend >$1,500 this round (ignoring carried-over guns), and finish freeze time under $2,000 cash. Flags under-buying when your team is on Full-Buy, you start with ≥$4,000, and end freeze time with <$2,500 equipment."),
+
+        new(
+            "dmg_per_1k",
+            "Damage per $1k Spent",
+            "Economy & Buy Rounds",
+            "Measures combat return on investment—how much enemy damage you generate for every $1,000 invested into your loadout.",
+            "Total enemy damage dealt divided by total cash spent across tracked rounds, multiplied by 1,000."),
+
+        new(
+            "pistol_conversion",
+            "2nd-Round Conversion %",
+            "Economy & Buy Rounds",
+            "How reliably your team converts a pistol round victory into a Round 2 / Round 14 win instead of getting force-buy upset.",
+            "Percentage of rounds immediately following a pistol win (R2 and R14) that your team also wins."),
+
+        new(
+            "anti_eco",
+            "Anti-Eco Win Rate",
+            "Economy & Buy Rounds",
+            "How consistently your team closes out rounds when holding a Force or Full-Buy against an enemy Eco.",
+            "Win percentage in rounds where your team buy tier is Force or Full-Buy and the enemy team is on Eco."),
+
+        new(
+            "save_impact",
+            "Save Impact",
+            "Economy & Buy Rounds",
+            "Evaluates how much equipment value your team preserves on lost rounds and how often saving leads to winning the following round.",
+            "Tracks losing-team survivors and their surviving CurrentEquipmentValue at RoundEnd, then compares next-round win rate after a save vs. a full wipe."),
     };
 
     private static readonly Dictionary<string, StatDefinition> ByKey;

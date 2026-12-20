@@ -208,5 +208,40 @@ export const STAT_GLOSSARY: StatDefinition[] = [
     category: 'Teamplay',
     whatItRepresents: 'How reliably your deaths are traded or you trade teammates within 5 seconds.',
     howItIsMeasured: 'Trade kills divided by (trade kills + untraded deaths) across tracked rounds.'
+  },
+  {
+    key: 'buy_sync',
+    title: 'Buy-Sync Discipline',
+    category: 'Economy',
+    whatItRepresents: 'Measures how well you coordinate buys with your team—avoiding eco-breaking or under-buying on full-buy rounds.',
+    howItIsMeasured: 'Flags eco-breakers who spend >$1,500 and drop below $2,000 cash on a team Eco (ignoring carried-over guns), and under-buyers who hold >=$4,000 cash on a Full-Buy but finish with <$2,500 equipment.'
+  },
+  {
+    key: 'dmg_per_1k',
+    title: 'Damage per $1k Spent',
+    category: 'Economy',
+    whatItRepresents: 'Combat return on investment—enemy damage generated per $1,000 spent on loadouts.',
+    howItIsMeasured: 'Total enemy damage dealt divided by total cash spent across tracked rounds, multiplied by 1,000.'
+  },
+  {
+    key: 'pistol_conversion',
+    title: '2nd-Round Conversion %',
+    category: 'Economy',
+    whatItRepresents: 'How reliably your team converts a pistol round victory into a Round 2 / Round 14 win.',
+    howItIsMeasured: 'Percentage of rounds immediately following a pistol win (R2 and R14) won by your team.'
+  },
+  {
+    key: 'anti_eco',
+    title: 'Anti-Eco Win Rate',
+    category: 'Economy',
+    whatItRepresents: 'How consistently your team wins Force or Full-Buy rounds against an enemy Eco.',
+    howItIsMeasured: 'Win rate in rounds where your team buy tier is Force or Full-Buy and the enemy team is on Eco.'
+  },
+  {
+    key: 'save_impact',
+    title: 'Save Impact',
+    category: 'Economy',
+    whatItRepresents: 'How much equipment value your team preserves on lost rounds and how often saving leads to winning the next round.',
+    howItIsMeasured: 'Tracks losing-team survivors and surviving equipment value at RoundEnd, comparing next-round win rate after a save vs. a full wipe.'
   }
 ];

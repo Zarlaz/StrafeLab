@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 
 import {
   Activity,
   CheckCircle2,
+  Coins,
   Crosshair,
   Database,
   Flame,
@@ -29,10 +30,11 @@ const ReplayPage = lazy(() => import('./pages/ReplayPage'));
 const PlayersPage = lazy(() => import('./pages/PlayersPage'));
 const MechanicsPage = lazy(() => import('./pages/MechanicsPage'));
 const HabitLabPage = lazy(() => import('./pages/HabitLabPage'));
+const EconomyPage = lazy(() => import('./pages/EconomyPage'));
 const RadarPage = lazy(() => import('./pages/RadarPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 
-export type NavTab = 'overview' | 'matches' | 'replay' | 'players' | 'mechanics' | 'habits' | 'radar' | 'settings';
+export type NavTab = 'overview' | 'matches' | 'replay' | 'players' | 'mechanics' | 'habits' | 'economy' | 'radar' | 'settings';
 
 export interface ReplayTarget {
   matchId: number;
@@ -49,7 +51,7 @@ interface QueueItem {
   detail?: string;
 }
 
-const VALID_TABS: NavTab[] = ['overview', 'matches', 'replay', 'players', 'mechanics', 'habits', 'radar', 'settings'];
+const VALID_TABS: NavTab[] = ['overview', 'matches', 'replay', 'players', 'mechanics', 'habits', 'economy', 'radar', 'settings'];
 
 function parseHashState(): {
   tab: NavTab;
@@ -339,6 +341,7 @@ function AppShell() {
     { id: 'players', label: 'Squad & Players', shortLabel: 'Squad', icon: Users },
     { id: 'mechanics', label: 'Mechanics', shortLabel: 'Aim/CS', icon: Crosshair },
     { id: 'habits', label: 'Habit Lab', shortLabel: 'Habits', icon: Flame },
+    { id: 'economy', label: 'Economy', shortLabel: 'Econ', icon: Coins },
     { id: 'radar', label: 'Radar & Duels', shortLabel: 'Radar', icon: MapIcon },
     { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings }
   ];
@@ -354,7 +357,13 @@ function AppShell() {
     return ordered.slice(0, 6);
   }, [players, primarySteamId]);
 
-  const showFilterBar = tab === 'overview' || tab === 'matches' || tab === 'mechanics' || tab === 'habits' || tab === 'radar';
+  const showFilterBar =
+    tab === 'overview' ||
+    tab === 'matches' ||
+    tab === 'mechanics' ||
+    tab === 'habits' ||
+    tab === 'economy' ||
+    tab === 'radar';
 
   const sidebarActionBlock = (
     <div className="space-y-2 border-t border-slate-800/80 p-3">
@@ -723,6 +732,9 @@ function AppShell() {
           )}
           {tab === 'habits' && (
             <HabitLabPage steamId={steamId} timeframe={timeframe} refreshKey={refreshKey} onOpenReplay={openReplay} />
+          )}
+          {tab === 'economy' && (
+            <EconomyPage steamId={steamId} timeframe={timeframe} refreshKey={refreshKey} onOpenReplay={openReplay} />
           )}
           {tab === 'radar' && <RadarPage steamId={steamId} refreshKey={refreshKey} onOpenReplay={openReplay} />}
           {tab === 'settings' && (

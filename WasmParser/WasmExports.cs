@@ -239,6 +239,7 @@ public sealed record CompactMatchBundle
     public List<MatchVoiceSegment> VoiceSegments { get; init; } = new();
     public List<PlayerRoundHabit> RoundHabits { get; init; } = new();
     public List<RoundEconomyInfo> RoundEconomies { get; init; } = new();
+    public List<PlayerRoundEconomy> PlayerRoundEconomies { get; init; } = new();
 
     public static CompactMatchBundle From(ParsedMatchBundle b)
     {
@@ -313,7 +314,8 @@ public sealed record CompactMatchBundle
             ChatMessages = b.ChatMessages,
             VoiceSegments = b.VoiceSegments,
             RoundHabits = b.RoundHabits,
-            RoundEconomies = b.RoundEconomies
+            RoundEconomies = b.RoundEconomies,
+            PlayerRoundEconomies = b.PlayerRoundEconomies
         };
     }
 }

@@ -194,7 +194,37 @@ public sealed record RoundEconomyInfo(
     int CtEquipValue,
     int TEquipValue,
     string CtBuyType,
-    string TBuyType);
+    string TBuyType,
+    bool IsOvertime = false,
+    string WinnerSide = "",
+    string WinReason = "Unknown",
+    int CtAliveAtFreezeEnd = 5,
+    int TAliveAtFreezeEnd = 5,
+    int CtCashStart = 0,
+    int TCashStart = 0,
+    int CtCashSpent = 0,
+    int TCashSpent = 0,
+    int CtSavedPlayers = 0,
+    int TSavedPlayers = 0,
+    int CtSavedEquipValue = 0,
+    int TSavedEquipValue = 0,
+    int CtLossStreak = 0,
+    int TLossStreak = 0);
+
+public sealed record PlayerRoundEconomy(
+    int Round,
+    ulong SteamId,
+    string Side,
+    int CashStart,
+    int CashSpent,
+    int CashRemaining,
+    int EquipValue,
+    int CarriedOverEquipValue,
+    int DamageDealt,
+    int Kills,
+    bool Died,
+    bool SurvivedOnLoss,
+    string TeamBuyType);
 
 public sealed record ParsedMatchBundle
 {
@@ -211,6 +241,7 @@ public sealed record ParsedMatchBundle
     public List<MatchVoiceSegment> VoiceSegments { get; init; } = new();
     public List<PlayerRoundHabit> RoundHabits { get; init; } = new();
     public List<RoundEconomyInfo> RoundEconomies { get; init; } = new();
+    public List<PlayerRoundEconomy> PlayerRoundEconomies { get; init; } = new();
 }
 
 public sealed record WeaponStatSummary

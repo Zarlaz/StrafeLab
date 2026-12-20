@@ -113,6 +113,13 @@ public sealed class CsDemoAnalyzer
         var activeVoiceBySpeaker = new Dictionary<ulong, (int Round, int StartTick, int LastTick, string Name, byte Side, List<byte[]> Packets)>();
         var roundHabits = new List<PlayerRoundHabit>(512);
         var roundEconomies = new List<RoundEconomyInfo>(32);
+        var playerRoundEconomies = new List<PlayerRoundEconomy>(256);
+        var roundStartCashByPlayer = new Dictionary<ulong, int>();
+        var roundCarryOverEquipByPlayer = new Dictionary<ulong, int>();
+        var roundFreezeEconByPlayer = new Dictionary<ulong, (string Side, int CashStart, int CashSpent, int CashRemaining, int EquipValue, int CarriedOverEquipValue, string TeamBuyType)>();
+        var roundDamageByPlayer = new Dictionary<ulong, int>();
+        var roundKillsByPlayer = new Dictionary<ulong, int>();
+        int currentRoundEconomyIndex = -1;
         var voiceDir = decodeVoiceInMemory
             ? string.Empty
             : Path.Combine(
@@ -683,6 +690,20 @@ public sealed class CsDemoAnalyzer
             lastReplayCaptureTick = tick - ReplayFrameIntervalTicks;
             openingDuelRecordedThisRound = false;
             lastShotTickByPlayer.Clear();
+            roundStartCashByPlayer.Clear();
+            roundCarryOverEquipByPlayer.Clear();
+            roundFreezeEconByPlayer.Clear();
+            roundDamageByPlayer.Clear();
+            roundKillsByPlayer.Clear();
+            currentRoundEconomyIndex = -1;
+
+            foreach (var c in demo.Players)
+            {
+                if (c.SteamID == 0 || (c.TeamNum != 2 && c.TeamNum != 3)) continue;
+                var p = c.PlayerPawn;
+                roundStartCashByPlayer[c.SteamID] = c.InGameMoneyServices?.Account ?? 0;
+                roundCarryOverEquipByPlayer[c.SteamID] = p is not null && p.IsAlive ? p.CurrentEquipmentValue : 0;
+            }
 
             timelineEvents.Add(new MatchTimelineEvent
             {
@@ -693,36 +714,108 @@ public sealed class CsDemoAnalyzer
             });
         };
 
-        static string ClassifyTeamBuy(int roundNum, int teamEquip)
+        static string ClassifyTeamBuy(int roundNum, int teamEquip, int aliveCount, bool isCt)
         {
             if (roundNum == 1 || roundNum == 13) return "Pistol";
-            if (teamEquip < 7500) return "Eco";
-            if (teamEquip < 17500) return "Force";
+            double avgEquip = (double)teamEquip / Math.Max(1, aliveCount);
+            if (avgEquip < 1000.0) return "Eco";
+            double fullThreshold = isCt ? 3600.0 : 3400.0;
+            if (avgEquip < fullThreshold) return "Force";
             return "Full-Buy";
         }
+
+        static string MapWinReason(int reason) => reason switch
+        {
+            1 => "BombExploded",
+            7 => "BombDefused",
+            12 => "Time",
+            8 or 9 => "Elimination",
+            _ => "Unknown"
+        };
 
         demo.Source1GameEvents.RoundFreezeEnd += _ =>
         {
             isFreezeTime = false;
             if (demo.GameRules?.WarmupPeriod == true || currentRound <= 0) return;
-            int ctEquip = 0;
-            int tEquip = 0;
+            int ctEquip = 0, tEquip = 0;
+            int ctAlive = 0, tAlive = 0;
+            int ctCashStart = 0, tCashStart = 0;
+            int ctCashSpent = 0, tCashSpent = 0;
+
+            var aliveSnapshots = new List<(ulong SteamId, int TeamNum, int CashStart, int CashSpent, int CashRemaining, int EquipValue, int CarryOver)>(10);
+
             foreach (var c in demo.Players)
             {
                 var p = c.PlayerPawn;
-                if (p is null || !p.IsAlive) continue;
+                if (p is null || !p.IsAlive || (c.TeamNum != 2 && c.TeamNum != 3)) continue;
                 int eq = p.CurrentEquipmentValue;
-                if (c.TeamNum == 3) ctEquip += eq;
-                else if (c.TeamNum == 2) tEquip += eq;
+                int cashRem = c.InGameMoneyServices?.Account ?? 0;
+                int cashSpent = c.InGameMoneyServices?.CashSpentThisRound ?? 0;
+                int cashStart = roundStartCashByPlayer.TryGetValue(c.SteamID, out var cs) ? cs : cashRem + cashSpent;
+                if (cashSpent <= 0 && cashStart > cashRem)
+                    cashSpent = cashStart - cashRem;
+                int carryOver = roundCarryOverEquipByPlayer.TryGetValue(c.SteamID, out var co) ? co : 0;
+
+                if (c.TeamNum == 3)
+                {
+                    ctEquip += eq;
+                    ctAlive++;
+                    ctCashStart += cashStart;
+                    ctCashSpent += cashSpent;
+                }
+                else
+                {
+                    tEquip += eq;
+                    tAlive++;
+                    tCashStart += cashStart;
+                    tCashSpent += cashSpent;
+                }
+
+                if (c.SteamID != 0)
+                    aliveSnapshots.Add((c.SteamID, c.TeamNum, cashStart, cashSpent, cashRem, eq, carryOver));
             }
-            if (ctEquip > 0 || tEquip > 0)
+
+            if (ctEquip > 0 || tEquip > 0 || ctAlive > 0 || tAlive > 0)
             {
+                string ctBuy = ClassifyTeamBuy(currentRound, ctEquip, ctAlive, true);
+                string tBuy = ClassifyTeamBuy(currentRound, tEquip, tAlive, false);
+                currentRoundEconomyIndex = roundEconomies.Count;
                 roundEconomies.Add(new RoundEconomyInfo(
-                    currentRound,
-                    ctEquip,
-                    tEquip,
-                    ClassifyTeamBuy(currentRound, ctEquip),
-                    ClassifyTeamBuy(currentRound, tEquip)));
+                    Round: currentRound,
+                    CtEquipValue: ctEquip,
+                    TEquipValue: tEquip,
+                    CtBuyType: ctBuy,
+                    TBuyType: tBuy,
+                    IsOvertime: currentRound >= 25,
+                    WinnerSide: "",
+                    WinReason: "Unknown",
+                    CtAliveAtFreezeEnd: ctAlive,
+                    TAliveAtFreezeEnd: tAlive,
+                    CtCashStart: ctCashStart,
+                    TCashStart: tCashStart,
+                    CtCashSpent: ctCashSpent,
+                    TCashSpent: tCashSpent,
+                    CtSavedPlayers: 0,
+                    TSavedPlayers: 0,
+                    CtSavedEquipValue: 0,
+                    TSavedEquipValue: 0,
+                    CtLossStreak: ctLossStreak,
+                    TLossStreak: tLossStreak));
+
+                roundFreezeEconByPlayer.Clear();
+                foreach (var snap in aliveSnapshots)
+                {
+                    string side = snap.TeamNum == 3 ? "CT" : "T";
+                    string teamBuy = snap.TeamNum == 3 ? ctBuy : tBuy;
+                    roundFreezeEconByPlayer[snap.SteamId] = (
+                        side,
+                        snap.CashStart,
+                        snap.CashSpent,
+                        snap.CashRemaining,
+                        snap.EquipValue,
+                        snap.CarryOver,
+                        teamBuy);
+                }
             }
         };
 
@@ -751,12 +844,72 @@ public sealed class CsDemoAnalyzer
                     playerClutchesWon[clutchCandidateT] = playerClutchesWon.GetValueOrDefault(clutchCandidateT) + 1;
             }
 
+            string winReason = MapWinReason(e.Reason);
+            int ctSavedPlayers = 0, tSavedPlayers = 0;
+            int ctSavedEquip = 0, tSavedEquip = 0;
+            var savedSids = new HashSet<ulong>();
+
+            foreach (var c in demo.Players)
+            {
+                var p = c.PlayerPawn;
+                if (p is null || !p.IsAlive) continue;
+                if (e.Winner == 2 && c.TeamNum == 3)
+                {
+                    ctSavedPlayers++;
+                    ctSavedEquip += p.CurrentEquipmentValue;
+                    if (c.SteamID != 0) savedSids.Add(c.SteamID);
+                }
+                else if (e.Winner == 3 && c.TeamNum == 2)
+                {
+                    tSavedPlayers++;
+                    tSavedEquip += p.CurrentEquipmentValue;
+                    if (c.SteamID != 0) savedSids.Add(c.SteamID);
+                }
+            }
+
+            if (currentRoundEconomyIndex >= 0 && currentRoundEconomyIndex < roundEconomies.Count)
+            {
+                roundEconomies[currentRoundEconomyIndex] = roundEconomies[currentRoundEconomyIndex] with
+                {
+                    WinnerSide = winnerLabel,
+                    WinReason = winReason,
+                    CtSavedPlayers = ctSavedPlayers,
+                    TSavedPlayers = tSavedPlayers,
+                    CtSavedEquipValue = ctSavedEquip,
+                    TSavedEquipValue = tSavedEquip
+                };
+            }
+
+            int rnd = Math.Max(1, currentRound);
+            foreach (var kvp in roundFreezeEconByPlayer)
+            {
+                ulong sid = kvp.Key;
+                var fe = kvp.Value;
+                bool died = roundDeaths.Contains(sid);
+                bool survivedOnLoss = !died && savedSids.Contains(sid);
+                playerRoundEconomies.Add(new PlayerRoundEconomy(
+                    Round: rnd,
+                    SteamId: sid,
+                    Side: fe.Side,
+                    CashStart: fe.CashStart,
+                    CashSpent: fe.CashSpent,
+                    CashRemaining: fe.CashRemaining,
+                    EquipValue: fe.EquipValue,
+                    CarriedOverEquipValue: fe.CarriedOverEquipValue,
+                    DamageDealt: roundDamageByPlayer.GetValueOrDefault(sid),
+                    Kills: roundKillsByPlayer.GetValueOrDefault(sid),
+                    Died: died,
+                    SurvivedOnLoss: survivedOnLoss,
+                    TeamBuyType: fe.TeamBuyType));
+            }
+            roundFreezeEconByPlayer.Clear();
+
             timelineEvents.Add(new MatchTimelineEvent
             {
-                Round = Math.Max(1, currentRound),
+                Round = rnd,
                 Tick = tick,
                 EventType = MatchEventType.RoundEnd,
-                Summary = $"Round {Math.Max(1, currentRound)} won by {winnerLabel} (CT {ctScore} - {tScore} T)"
+                Summary = $"Round {rnd} won by {winnerLabel} (CT {ctScore} - {tScore} T)"
             });
         };
 
@@ -1182,6 +1335,7 @@ public sealed class CsDemoAnalyzer
             {
                 int dmg = Math.Clamp(e.DmgHealth, 0, 100);
                 playerDamage[sid] = playerDamage.GetValueOrDefault(sid) + dmg;
+                roundDamageByPlayer[sid] = roundDamageByPlayer.GetValueOrDefault(sid) + dmg;
             }
 
             // Mark matching recent shot (within 2 ticks) as a hit
@@ -1268,6 +1422,7 @@ public sealed class CsDemoAnalyzer
             if (attackerSid != 0 && attackerSid != victimSid)
             {
                 playerKills[attackerSid] = playerKills.GetValueOrDefault(attackerSid) + 1;
+                roundKillsByPlayer[attackerSid] = roundKillsByPlayer.GetValueOrDefault(attackerSid) + 1;
                 roundParticipants.Add(attackerSid);
                 roundKillOrAssist.Add(attackerSid);
             }
@@ -1546,7 +1701,8 @@ public sealed class CsDemoAnalyzer
             ChatMessages = chatMessages,
             VoiceSegments = voiceSegments,
             RoundHabits = roundHabits,
-            RoundEconomies = roundEconomies
+            RoundEconomies = roundEconomies,
+            PlayerRoundEconomies = playerRoundEconomies
         };
     }
 

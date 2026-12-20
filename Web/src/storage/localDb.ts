@@ -7,6 +7,7 @@ import type {
   MatchTimelineEvent,
   MatchVoiceSegment,
   ParsedPlayerInfo,
+  PlayerRoundEconomy,
   ReplayBlindEvent,
   ReplayRoundData,
   ReplayUtilityEvent,
@@ -65,6 +66,7 @@ export interface StoredMatchBundle {
   voiceSegments: MatchVoiceSegment[];
   roundHabits: PlayerRoundHabitRecord[];
   roundEconomies?: RoundEconomyInfo[];
+  playerRoundEconomies?: PlayerRoundEconomy[];
   roundWinners: Record<string, number>;
 }
 

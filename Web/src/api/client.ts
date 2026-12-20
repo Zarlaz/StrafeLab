@@ -2,6 +2,7 @@ import { localDb } from '../storage/localDb';
 import { CS2_MAPS, getMapMeta, STAT_GLOSSARY } from '../storage/staticData';
 import {
   buildMatchSummary,
+  computeEconomyAnalytics,
   computeFlickList,
   computeHabits,
   computeHighlights,
@@ -35,6 +36,8 @@ export interface MatchRecord {
   scoreT: number;
   matchResult: string;
   totalRounds: number;
+  targetSteamId?: string;
+  targetPlayerName?: string;
   customNote: string;
   dropdownLabel: string;
 }
@@ -98,6 +101,147 @@ export interface RoundEconomyInfo {
   tEquipValue: number;
   ctBuyType: string;
   tBuyType: string;
+  isOvertime?: boolean;
+  winnerSide?: string;
+  winReason?: string;
+  ctAliveAtFreezeEnd?: number;
+  tAliveAtFreezeEnd?: number;
+  ctCashStart?: number;
+  tCashStart?: number;
+  ctCashSpent?: number;
+  tCashSpent?: number;
+  ctSavedPlayers?: number;
+  tSavedPlayers?: number;
+  ctSavedEquipValue?: number;
+  tSavedEquipValue?: number;
+  ctLossStreak?: number;
+  tLossStreak?: number;
+}
+
+export interface PlayerRoundEconomy {
+  round: number;
+  steamId: string;
+  side: string;
+  cashStart: number;
+  cashSpent: number;
+  cashRemaining: number;
+  equipValue: number;
+  carriedOverEquipValue: number;
+  damageDealt: number;
+  kills: number;
+  died: boolean;
+  survivedOnLoss: boolean;
+  teamBuyType: string;
+}
+
+export interface BuyMatchupCell {
+  yourBuy: string;
+  enemyBuy: string;
+  rounds: number;
+  wins: number;
+  winPct: number;
+}
+
+export interface PistolConversionSummary {
+  pistolRounds: number;
+  pistolWins: number;
+  pistolWinPct: number;
+  conversionOpportunities: number;
+  conversionWins: number;
+  conversionPct: number;
+  forceStealOpportunities: number;
+  forceStealWins: number;
+  forceStealPct: number;
+  bonusRoundOpportunities: number;
+  bonusRoundWins: number;
+  bonusRoundPct: number;
+}
+
+export interface SaveImpactSummary {
+  lostRounds: number;
+  roundsWithSave: number;
+  saveRatePct: number;
+  totalSavedPlayers: number;
+  totalSavedEquipValue: number;
+  avgSavedEquipPerLostRound: number;
+  nextRoundAfterSaveTotal: number;
+  nextRoundAfterSaveWins: number;
+  nextRoundAfterSaveWinPct: number;
+  nextRoundAfterWipeTotal: number;
+  nextRoundAfterWipeWins: number;
+  nextRoundAfterWipeWinPct: number;
+}
+
+export interface BuyDisciplineEvent {
+  matchId: number;
+  mapDisplayName: string;
+  round: number;
+  side: string;
+  type: 'eco_breaker' | 'under_buy' | 'zero_impact_death';
+  cashStart: number;
+  cashSpent: number;
+  cashRemaining: number;
+  equipValue: number;
+  teamBuyType: string;
+}
+
+export interface BuyDisciplineSummary {
+  roundsTracked: number;
+  ecoRounds: number;
+  ecoBreakerCount: number;
+  fullBuyRounds: number;
+  underBuyCount: number;
+  buySyncPct: number;
+  totalCashSpent: number;
+  totalDamageDealt: number;
+  totalKills: number;
+  damagePer1kSpent: number;
+  killsPer1kSpent: number;
+  expensiveRounds: number;
+  zeroImpactExpensiveDeaths: number;
+  zeroImpactExpensiveDeathPct: number;
+  recentFlags: BuyDisciplineEvent[];
+}
+
+export interface EconomyAnalyticsResponse {
+  matchesAnalyzed: number;
+  legacyMatchesCount: number;
+  hasDetailedEconomy: boolean;
+  resolvedTargetLabel: string;
+  sideFilter: 'ALL' | 'CT' | 'T';
+  totalRounds: number;
+  overallWinPct: number;
+  fullBuyWinPct: number;
+  fullBuyRounds: number;
+  antiEcoWinPct: number;
+  antiEcoRounds: number;
+  ecoForceUpsetPct: number;
+  ecoForceUpsetRounds: number;
+  matchupMatrix: BuyMatchupCell[];
+  pistolConversion: PistolConversionSummary;
+  saveImpact: SaveImpactSummary;
+  discipline: BuyDisciplineSummary;
+}
+
+export interface MatchHalfScores {
+  firstHalfCt: number;
+  firstHalfT: number;
+  secondHalfCt: number;
+  secondHalfT: number;
+  overtimeCt: number;
+  overtimeT: number;
+  hasOvertime: boolean;
+}
+
+export interface MatchEconomySummary {
+  pistolWinsCt: number;
+  pistolWinsT: number;
+  ecoForceUpsets: number;
+  ctSavedEquipValue: number;
+  tSavedEquipValue: number;
+  ecoBreakerRounds: number[];
+  zeroImpactExpensiveDeathRounds: number[];
+  hasDetailedEconomy: boolean;
 }
 
 export interface BuyTierStat {
@@ -382,12 +526,39 @@ export interface MatchDebriefItem {
   tick?: number;
 }
 
+export interface KillMatrixEntry {
+  attackerSteamId: string;
+  victimSteamId: string;
+  kills: number;
+  headshots: number;
+}
+
+export interface RoundFeedEvent {
+  id: number;
+  round: number;
+  tick: number;
+  eventType: string;
+  actorSteamId: string;
+  actorName: string;
+  targetSteamId: string;
+  targetName: string;
+  weapon: string;
+  wasHeadshot: boolean;
+  isOpeningDuel: boolean;
+  summary: string;
+}
+
 export interface MatchSummaryResponse {
   match: MatchRecord;
   map: MapMetadata;
   rounds: number[];
   winners: Record<string, number>;
+  halfScores?: MatchHalfScores;
   economies?: RoundEconomyInfo[];
+  playerRoundEconomies?: PlayerRoundEconomy[];
+  matchEconomy?: MatchEconomySummary;
+  killMatrix?: KillMatrixEntry[];
+  roundFeed?: Record<string, RoundFeedEvent[]>;
   debrief?: MatchDebriefItem[];
   scoreboard: PlayerDetailedStats[];
   highlights: MatchHighlight[];
@@ -809,6 +980,11 @@ export const api = {
   habits: async (steamId?: string, timeframe?: string) => {
     const bundles = await localDb.getAllMatches();
     return computeHabits(bundles, steamId, timeframe);
+  },
+
+  economyAnalytics: async (steamId?: string, timeframe?: string, sideFilter: 'ALL' | 'CT' | 'T' = 'ALL') => {
+    const bundles = await localDb.getAllMatches();
+    return computeEconomyAnalytics(bundles, steamId, timeframe, sideFilter);
   },
 
   radar: async (mapName: string, side?: string, openingOnly?: boolean, steamId?: string) => {

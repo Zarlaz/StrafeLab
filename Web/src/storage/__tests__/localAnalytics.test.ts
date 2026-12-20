@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildMatchSummary,
+  computeEconomyAnalytics,
   computeHabits,
   computeHighlights,
   computeMatchCards,
@@ -11,6 +12,9 @@ import {
   computeScoreboard,
   computeSquadChemistry,
   generateSyntheticSampleBundles,
+  isEcoBreaker,
+  isUnderBuy,
+  isZeroImpactExpensiveDeath,
   normalizeRawBundle
 } from '../localAnalytics';
 import type { StoredMatchBundle } from '../localDb';
@@ -127,6 +131,129 @@ describe('StrafeLab Analytics Engine', () => {
       activeWeapon: 'weapon_ak47',
       utilityMask: 64
     });
+  });
+  it('computes economy analytics, buy-sync heuristics, legacy fallback, and FACEIT half scores', () => {
+    const bundles = makeBundles();
+    const econ = computeEconomyAnalytics(bundles);
+    expect(econ.matchesAnalyzed).toBe(bundles.length);
+    expect(econ.hasDetailedEconomy).toBe(true);
+    expect(econ.legacyMatchesCount).toBe(0);
+    expect(econ.totalRounds).toBeGreaterThan(20);
+    expect(econ.matchupMatrix.length).toBe(16);
+    expect(econ.pistolConversion.pistolRounds).toBeGreaterThan(0);
+    expect(econ.discipline.roundsTracked).toBeGreaterThan(0);
+    expect(econ.discipline.damagePer1kSpent).toBeGreaterThan(0);
+
+    const ctOnly = computeEconomyAnalytics(bundles, undefined, 'all', 'CT');
+    const tOnly = computeEconomyAnalytics(bundles, undefined, 'all', 'T');
+    expect(ctOnly.totalRounds + tOnly.totalRounds).toBe(econ.totalRounds);
+
+    // Carried-over rifle on team eco (cashSpent = 0) should NOT be flagged as eco-breaker
+    expect(
+      isEcoBreaker({
+        round: 4,
+        steamId: '1',
+        side: 'CT',
+        cashStart: 1900,
+        cashSpent: 0,
+        cashRemaining: 1900,
+        equipValue: 3700,
+        carriedOverEquipValue: 3700,
+        damageDealt: 120,
+        kills: 1,
+        died: false,
+        survivedOnLoss: false,
+        teamBuyType: 'Eco'
+      })
+    ).toBe(false);
+
+    // Spending $2,100 and dropping below $2k on team Eco SHOULD be flagged
+    expect(
+      isEcoBreaker({
+        round: 4,
+        steamId: '1',
+        side: 'CT',
+        cashStart: 3200,
+        cashSpent: 2100,
+        cashRemaining: 1100,
+        equipValue: 2300,
+        carriedOverEquipValue: 0,
+        damageDealt: 0,
+        kills: 0,
+        died: true,
+        survivedOnLoss: false,
+        teamBuyType: 'Eco'
+      })
+    ).toBe(true);
+
+    expect(
+      isUnderBuy({
+        round: 8,
+        steamId: '1',
+        side: 'T',
+        cashStart: 5200,
+        cashSpent: 1200,
+        cashRemaining: 4000,
+        equipValue: 1800,
+        carriedOverEquipValue: 0,
+        damageDealt: 40,
+        kills: 0,
+        died: true,
+        survivedOnLoss: false,
+        teamBuyType: 'Full-Buy'
+      })
+    ).toBe(true);
+
+    expect(
+      isZeroImpactExpensiveDeath({
+        round: 9,
+        steamId: '1',
+        side: 'CT',
+        cashStart: 5000,
+        cashSpent: 4600,
+        cashRemaining: 400,
+        equipValue: 4600,
+        carriedOverEquipValue: 0,
+        damageDealt: 0,
+        kills: 0,
+        died: true,
+        survivedOnLoss: false,
+        teamBuyType: 'Full-Buy'
+      })
+    ).toBe(true);
+
+    // Legacy bundle without playerRoundEconomies still backfills matchup win rates from roundWinners
+    const legacyBundle = {
+      ...bundles[0],
+      playerRoundEconomies: [],
+      roundEconomies: (bundles[0].roundEconomies ?? []).map((e) => ({
+        round: e.round,
+        ctEquipValue: e.ctEquipValue,
+        tEquipValue: e.tEquipValue,
+        ctBuyType: e.ctBuyType,
+        tBuyType: e.tBuyType
+      }))
+    };
+    const legacyEcon = computeEconomyAnalytics([legacyBundle]);
+    expect(legacyEcon.legacyMatchesCount).toBe(1);
+    expect(legacyEcon.hasDetailedEconomy).toBe(false);
+    expect(legacyEcon.totalRounds).toBeGreaterThan(0);
+
+    // Match summary includes half-score splits, matchEconomy, killMatrix, and chronological roundFeed
+    const summary = buildMatchSummary(bundles[0], []);
+    expect(summary.halfScores).toBeDefined();
+    expect(
+      (summary.halfScores!.firstHalfCt + summary.halfScores!.secondHalfCt + summary.halfScores!.overtimeCt)
+    ).toBe(bundles[0].match.scoreCt);
+    expect(summary.matchEconomy?.hasDetailedEconomy).toBe(true);
+    expect(Array.isArray(summary.killMatrix)).toBe(true);
+    expect((summary.killMatrix ?? []).length).toBeGreaterThan(0);
+    expect(summary.roundFeed).toBeDefined();
+    const r1Feed = summary.roundFeed?.['1'] ?? [];
+    expect(r1Feed.length).toBeGreaterThan(0);
+    for (let i = 1; i < r1Feed.length; i++) {
+      expect(r1Feed[i].tick).toBeGreaterThanOrEqual(r1Feed[i - 1].tick);
+    }
   });
 });
 

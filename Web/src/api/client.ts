@@ -120,6 +120,10 @@ export interface MatchCardSummary {
   kastRounds: number;
   totalRounds: number;
   kdRatio: number;
+  headshotPct: number;
+  hltvRating: number;
+  grade: string;
+  clutchesWon: number;
   counterStrafePct: number;
   accurateFirstShots: number;
   totalFirstShots: number;

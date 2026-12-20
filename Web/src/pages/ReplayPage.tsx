@@ -26,6 +26,8 @@ import {
   MousePointer,
   MoveUpRight,
   FolderOpen,
+  Headphones,
+  SlidersHorizontal,
   Square,
   Terminal,
   Users,
@@ -132,6 +134,7 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
   const [voiceSideFilter, setVoiceSideFilter] = useState<VoiceSideFilter>('all');
   const [voiceVolume, setVoiceVolume] = useState(0.85);
   const [mutedSpeakers, setMutedSpeakers] = useState<Set<string>>(new Set());
+  const [showVoiceMixer, setShowVoiceMixer] = useState(false);
   const { playedVoiceRef, playVoiceSegment, stopAllAudio, resetPlayed } = useReplayAudio(
     voiceEnabled,
     voiceSideFilter,
@@ -1239,6 +1242,54 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
     });
   };
 
+  // Full list of CT & T speakers for per-player mute / solo controls (even before they speak in this round)
+  const voiceRosterPlayers = useMemo(() => {
+    const byId = new Map<string, { steamId: string; name: string; side: number; clipCount: number }>();
+    for (const p of interpolatedPlayers) {
+      byId.set(p.steamId, { steamId: p.steamId, name: p.name, side: p.side, clipCount: 0 });
+    }
+    for (const v of voices) {
+      const existing = byId.get(v.speakerSteamId);
+      if (existing) {
+        existing.clipCount += 1;
+      } else {
+        byId.set(v.speakerSteamId, {
+          steamId: v.speakerSteamId,
+          name: v.speakerName,
+          side: v.side,
+          clipCount: 1
+        });
+      }
+    }
+    const all = Array.from(byId.values());
+    return {
+      all,
+      ct: all.filter((p) => p.side === 3),
+      t: all.filter((p) => p.side === 2)
+    };
+  }, [interpolatedPlayers, voices]);
+
+  const soloSpeaker = (sid: string, side: number) => {
+    const otherIds = voiceRosterPlayers.all.map((p) => p.steamId).filter((id) => id !== sid);
+    const alreadySoloed =
+      !mutedSpeakers.has(sid) &&
+      otherIds.length > 0 &&
+      otherIds.every((id) => mutedSpeakers.has(id));
+    if (alreadySoloed) {
+      setMutedSpeakers(new Set());
+    } else {
+      setMutedSpeakers(new Set(otherIds));
+      // Ensure side filter doesn't hide the soloed speaker
+      if ((voiceSideFilter === 'ct' && side !== 3) || (voiceSideFilter === 't' && side !== 2)) {
+        setVoiceSideFilter('all');
+      }
+      if (!voiceEnabled) setVoiceEnabled(true);
+    }
+  };
+
+  const unmuteAllSpeakers = () => setMutedSpeakers(new Set());
+  const muteAllSpeakers = () => setMutedSpeakers(new Set(voiceRosterPlayers.all.map((p) => p.steamId)));
+
   const filteredEvents = useMemo(() => {
     if (eventFilter === 'kills') return events.filter((e) => e.eventType === 'Kill');
     if (eventFilter === 'duels') return events.filter((e) => e.eventType === 'Engagement');
@@ -1408,6 +1459,10 @@ export default function ReplayPage({ refreshKey, initialTarget, onTargetChange }
               blinds={blinds}
               followedSteamId={followedSteamId}
               onToggleFollow={toggleFollowPlayer}
+              voiceSideFilter={voiceSideFilter}
+              mutedSpeakers={mutedSpeakers}
+              onToggleMuteSpeaker={toggleMuteSpeaker}
+              onSetVoiceSideFilter={setVoiceSideFilter}
             />
           </div>
         )}
@@ -1683,6 +1738,10 @@ DRAWING & TOOLS
                     blinds={blinds}
                     followedSteamId={followedSteamId}
                     onToggleFollow={toggleFollowPlayer}
+                    voiceSideFilter={voiceSideFilter}
+                    mutedSpeakers={mutedSpeakers}
+                    onToggleMuteSpeaker={toggleMuteSpeaker}
+                    onSetVoiceSideFilter={setVoiceSideFilter}
                     compact
                   />
                 </div>
@@ -1898,6 +1957,104 @@ DRAWING & TOOLS
                       </button>
                     )}
                   </div>
+
+                  {/* Per-Player Mute & Solo Mixer */}
+                  {voiceRosterPlayers.all.length > 0 && (
+                    <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2">
+                      <div className="mb-1.5 flex items-center justify-between gap-2 text-[10.5px]">
+                        <span className="font-semibold uppercase tracking-wider text-slate-400">
+                          Players ({voiceRosterPlayers.all.length - mutedSpeakers.size}/{voiceRosterPlayers.all.length} audible)
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {mutedSpeakers.size > 0 && (
+                            <button
+                              type="button"
+                              onClick={unmuteAllSpeakers}
+                              className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                            >
+                              Unmute All
+                            </button>
+                          )}
+                          {mutedSpeakers.size < voiceRosterPlayers.all.length && (
+                            <button
+                              type="button"
+                              onClick={muteAllSpeakers}
+                              className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 hover:bg-slate-700 hover:text-white"
+                            >
+                              Mute All
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
+                        {(
+                          [
+                            ['CT', voiceRosterPlayers.ct, true],
+                            ['T', voiceRosterPlayers.t, false]
+                          ] as const
+                        ).map(([teamLabel, list, isCt]) => {
+                          if (list.length === 0) return null;
+                          const sideExcluded = (isCt && voiceSideFilter === 't') || (!isCt && voiceSideFilter === 'ct');
+                          return (
+                            <div key={teamLabel} className="space-y-0.5">
+                              <div className={`px-1 text-[9.5px] font-bold uppercase tracking-wider ${isCt ? 'text-sky-400' : 'text-amber-400'}`}>
+                                {teamLabel} {sideExcluded && <span className="font-normal text-slate-500">(filtered out)</span>}
+                              </div>
+                              {list.map((p) => {
+                                const isMuted = mutedSpeakers.has(p.steamId);
+                                const isSoloed =
+                                  !isMuted &&
+                                  voiceRosterPlayers.all.length > 1 &&
+                                  mutedSpeakers.size === voiceRosterPlayers.all.length - 1;
+                                return (
+                                  <div
+                                    key={p.steamId}
+                                    className={`flex items-center justify-between gap-1.5 rounded px-1.5 py-1 text-[11px] ${
+                                      isMuted || sideExcluded ? 'bg-slate-900/40 opacity-55' : 'bg-slate-900/80'
+                                    }`}
+                                  >
+                                    <span className={`min-w-0 truncate font-medium ${isMuted ? 'text-slate-400 line-through' : 'text-slate-100'}`}>
+                                      {p.name}
+                                      {p.clipCount > 0 && (
+                                        <span className="ml-1 font-mono text-[9.5px] text-slate-500">({p.clipCount})</span>
+                                      )}
+                                    </span>
+                                    <div className="flex shrink-0 items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => soloSpeaker(p.steamId, p.side)}
+                                        title={isSoloed ? 'Exit solo (unmute all)' : `Solo ${p.name}`}
+                                        className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold transition ${
+                                          isSoloed
+                                            ? 'bg-sky-500 text-slate-950'
+                                            : 'bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-white'
+                                        }`}
+                                      >
+                                        S
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleMuteSpeaker(p.steamId)}
+                                        title={isMuted ? `Unmute ${p.name}` : `Mute ${p.name}`}
+                                        className={`rounded p-1 transition ${
+                                          isMuted
+                                            ? 'bg-red-500/20 text-red-400 hover:bg-red-500/30'
+                                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                                        }`}
+                                      >
+                                        {isMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Voice Segment List */}
                   <div className="flex-1 space-y-1.5 overflow-y-auto pr-1 text-xs">
@@ -2162,22 +2319,191 @@ DRAWING & TOOLS
               {SPEEDS.map((s, i) => <option key={s} value={i}>{s}x</option>)}
             </select>
 
-            {/* Quick Voice Filter Pill on Transport Bar */}
-            <button
-              onClick={() => setVoiceEnabled((v) => !v)}
-              className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 font-medium ${
-                voiceEnabled ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300' : 'border-slate-700 bg-slate-800 text-slate-400'
-              }`}
-              title="Toggle Voice Audio (M)"
-            >
-              {voiceEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-              Voice ({voiceSideFilter.toUpperCase()})
-            </button>
+            {/* Quick Voice Controls + Inline CT/T Selector + Voice Mixer Popover */}
+            <div className="relative flex items-center gap-1">
+              <button
+                onClick={() => setVoiceEnabled((v) => !v)}
+                className={`flex items-center gap-1 rounded-l-lg border px-2 py-1 font-medium transition ${
+                  voiceEnabled ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300' : 'border-slate-700 bg-slate-800 text-slate-400'
+                }`}
+                title="Toggle Voice Audio (M)"
+              >
+                {voiceEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                <span className="hidden sm:inline">Voice</span>
+              </button>
+
+              <div className="flex rounded-none border-y border-slate-700 bg-slate-950 p-0.5 text-[10.5px] font-bold">
+                {(['all', 'ct', 't'] as VoiceSideFilter[]).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => {
+                      setVoiceSideFilter(f);
+                      if (!voiceEnabled) setVoiceEnabled(true);
+                    }}
+                    title={f === 'all' ? 'Hear both CT & T voice chat' : f === 'ct' ? 'Hear CT voice chat only' : 'Hear T voice chat only'}
+                    className={`rounded px-1.5 py-0.5 uppercase transition ${
+                      voiceEnabled && voiceSideFilter === f
+                        ? f === 'ct'
+                          ? 'bg-sky-500 text-slate-950'
+                          : f === 't'
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowVoiceMixer((s) => !s);
+                  setShowLayers(false);
+                }}
+                title="Mute specific players & adjust voice volume"
+                className={`flex items-center gap-1 rounded-r-lg border px-2 py-1 font-medium transition ${
+                  showVoiceMixer || mutedSpeakers.size > 0
+                    ? 'border-sky-500/50 bg-sky-500/15 text-sky-300'
+                    : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {mutedSpeakers.size > 0 && (
+                  <span className="rounded bg-red-500/25 px-1 font-mono text-[10px] font-bold text-red-300">
+                    {mutedSpeakers.size}
+                  </span>
+                )}
+              </button>
+
+              {showVoiceMixer && (
+                <div className="absolute bottom-9 right-0 z-30 w-64 space-y-2.5 rounded-xl border border-slate-700 bg-slate-900 p-3 text-xs shadow-2xl">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 font-bold text-white">
+                      <Headphones className="h-3.5 w-3.5 text-emerald-400" /> Voice Chat Mixer
+                    </span>
+                    {mutedSpeakers.size > 0 && (
+                      <button
+                        type="button"
+                        onClick={unmuteAllSpeakers}
+                        className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                      >
+                        Unmute All ({mutedSpeakers.size})
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Side Selector */}
+                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-950 p-0.5 text-[11px] font-semibold">
+                    {(['all', 'ct', 't'] as VoiceSideFilter[]).map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => {
+                          setVoiceSideFilter(f);
+                          if (!voiceEnabled) setVoiceEnabled(true);
+                        }}
+                        className={`rounded-md py-1 uppercase transition ${
+                          voiceSideFilter === f
+                            ? f === 'ct'
+                              ? 'bg-sky-500 text-slate-950'
+                              : f === 't'
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-emerald-500 text-slate-950'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {f === 'all' ? 'All' : f === 'ct' ? 'CT Only' : 'T Only'}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Volume Slider */}
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <Volume2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={voiceVolume}
+                      onChange={(e) => setVoiceVolume(Number(e.target.value))}
+                      className="flex-1 accent-emerald-500"
+                    />
+                    <span className="w-8 text-right font-mono text-slate-300">{Math.round(voiceVolume * 100)}%</span>
+                  </div>
+
+                  {/* Per-Player Mute List */}
+                  <div className="max-h-48 space-y-2 overflow-y-auto border-t border-slate-800 pt-2">
+                    {voiceRosterPlayers.all.length === 0 ? (
+                      <div className="py-2 text-center text-[11px] text-slate-500">No players loaded in this round.</div>
+                    ) : (
+                      (
+                        [
+                          ['Counter-Terrorists', voiceRosterPlayers.ct, true],
+                          ['Terrorists', voiceRosterPlayers.t, false]
+                        ] as const
+                      ).map(([teamLabel, list, isCt]) => {
+                        if (list.length === 0) return null;
+                        const sideExcluded = (isCt && voiceSideFilter === 't') || (!isCt && voiceSideFilter === 'ct');
+                        return (
+                          <div key={teamLabel} className="space-y-1">
+                            <div className={`text-[10px] font-bold uppercase tracking-wider ${isCt ? 'text-sky-400' : 'text-amber-400'}`}>
+                              {teamLabel}
+                            </div>
+                            {list.map((p) => {
+                              const isMuted = mutedSpeakers.has(p.steamId);
+                              return (
+                                <div
+                                  key={p.steamId}
+                                  className={`flex items-center justify-between gap-1.5 rounded-md px-2 py-1 text-[11px] ${
+                                    isMuted || sideExcluded ? 'bg-slate-950/40 opacity-55' : 'bg-slate-950/80'
+                                  }`}
+                                >
+                                  <span className={`min-w-0 truncate ${isMuted ? 'text-slate-400 line-through' : 'text-slate-100'}`}>
+                                    {p.name}
+                                  </span>
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => soloSpeaker(p.steamId, p.side)}
+                                      title={`Solo ${p.name}`}
+                                      className="rounded bg-slate-800 px-1.5 py-0.5 text-[9.5px] font-bold text-slate-300 hover:bg-sky-500 hover:text-slate-950"
+                                    >
+                                      S
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleMuteSpeaker(p.steamId)}
+                                      title={isMuted ? `Unmute ${p.name}` : `Mute ${p.name}`}
+                                      className={`rounded p-1 transition ${
+                                        isMuted ? 'bg-red-500/20 text-red-400' : 'bg-slate-800 text-slate-300 hover:text-white'
+                                      }`}
+                                    >
+                                      {isMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* Layers Popover */}
             <div className="relative">
               <button
-                onClick={() => setShowLayers((l) => !l)}
+                onClick={() => {
+                  setShowLayers((l) => !l);
+                  setShowVoiceMixer(false);
+                }}
                 className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700"
               >
                 <Layers className="h-3.5 w-3.5" /> Layers

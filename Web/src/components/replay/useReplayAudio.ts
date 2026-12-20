@@ -3,6 +3,13 @@ import { api, MatchVoiceSegment } from '../../api/client';
 
 export type VoiceSideFilter = 'all' | 'ct' | 't';
 
+interface ActiveVoiceSource {
+  src: AudioBufferSourceNode;
+  gain: GainNode;
+  speakerSteamId: string;
+  side: number;
+}
+
 export function useReplayAudio(
   voiceEnabled: boolean,
   voiceSideFilter: VoiceSideFilter,
@@ -12,19 +19,24 @@ export function useReplayAudio(
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioCacheRef = useRef<Map<number, AudioBuffer>>(new Map());
   const playedVoiceRef = useRef<Set<number>>(new Set());
-  const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const activeSourcesRef = useRef<Set<ActiveVoiceSource>>(new Set());
+
+  const stopEntry = useCallback((entry: ActiveVoiceSource) => {
+    try {
+      entry.src.stop();
+      entry.src.disconnect();
+      entry.gain.disconnect();
+    } catch {
+      // Already stopped
+    }
+    activeSourcesRef.current.delete(entry);
+  }, []);
 
   const stopAllAudio = useCallback(() => {
-    for (const src of activeSourcesRef.current) {
-      try {
-        src.stop();
-        src.disconnect();
-      } catch {
-        // Already stopped
-      }
+    for (const entry of Array.from(activeSourcesRef.current)) {
+      stopEntry(entry);
     }
-    activeSourcesRef.current.clear();
-  }, []);
+  }, [stopEntry]);
 
   const resetPlayed = useCallback(() => {
     playedVoiceRef.current.clear();
@@ -35,6 +47,30 @@ export function useReplayAudio(
   useEffect(() => {
     if (!voiceEnabled) stopAllAudio();
   }, [voiceEnabled, stopAllAudio]);
+
+  // Immediately stop any currently playing voice clips that become muted or excluded by CT/T filter
+  useEffect(() => {
+    for (const entry of Array.from(activeSourcesRef.current)) {
+      const blockedBySide =
+        (voiceSideFilter === 'ct' && entry.side !== 3) ||
+        (voiceSideFilter === 't' && entry.side !== 2);
+      const blockedByMute = mutedSpeakers.has(entry.speakerSteamId);
+      if (blockedBySide || blockedByMute) {
+        stopEntry(entry);
+      }
+    }
+  }, [voiceSideFilter, mutedSpeakers, stopEntry]);
+
+  // Update gain in real time for currently playing voice clips when volume slider moves
+  useEffect(() => {
+    for (const entry of activeSourcesRef.current) {
+      try {
+        entry.gain.gain.value = voiceVolume;
+      } catch {
+        // Ignore
+      }
+    }
+  }, [voiceVolume]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -75,9 +111,16 @@ export function useReplayAudio(
         src.buffer = buffer;
         src.connect(gain);
         gain.connect(ctx.destination);
-        activeSourcesRef.current.add(src);
+
+        const entry: ActiveVoiceSource = {
+          src,
+          gain,
+          speakerSteamId: seg.speakerSteamId,
+          side: seg.side
+        };
+        activeSourcesRef.current.add(entry);
         src.onended = () => {
-          activeSourcesRef.current.delete(src);
+          activeSourcesRef.current.delete(entry);
         };
         src.start();
       } catch {

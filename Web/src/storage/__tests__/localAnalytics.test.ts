@@ -87,6 +87,10 @@ describe('StrafeLab Analytics Engine', () => {
     const cards = computeMatchCards(bundles);
     expect(cards.length).toBe(bundles.length);
     expect(cards[0].totalRounds).toBeGreaterThan(0);
+    expect(cards[0].hltvRating).toBeGreaterThan(0.1);
+    expect(['S', 'A', 'B', 'C', 'D']).toContain(cards[0].grade);
+    expect(cards[0].headshotPct).toBeGreaterThanOrEqual(0);
+    expect(cards[0].headshotPct).toBeLessThanOrEqual(100);
 
     const multi = computeMultiMatchAnalytics(bundles, [1, 2]);
     expect(multi.matchCount).toBe(2);

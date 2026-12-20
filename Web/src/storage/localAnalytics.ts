@@ -243,11 +243,13 @@ export function computeMatchCards(bundles: StoredMatchBundle[], steamId?: string
     let totalDamage = 0;
     let kastRounds = 0;
     let totalRounds = 0;
+    let clutchesWon = 0;
     for (const p of targetPlayers) {
       const r = p.roundsPlayed && p.roundsPlayed > 0 ? p.roundsPlayed : Math.max(1, b.match.totalRounds);
       kills += p.kills;
       deaths += p.deaths;
       assists += p.assists ?? 0;
+      clutchesWon += p.clutchesWon ?? 0;
       totalDamage += p.totalDamage && p.totalDamage > 0 ? p.totalDamage : Math.round(p.kills * 96 + r * 12);
       kastRounds += p.kastRounds && p.kastRounds > 0 ? p.kastRounds : Math.min(r, Math.round(p.kills * 0.75 + Math.max(0, r - p.deaths) * 0.85));
       totalRounds += r;
@@ -255,20 +257,43 @@ export function computeMatchCards(bundles: StoredMatchBundle[], steamId?: string
 
     const shots = b.shots.filter((s) => !sid || s.steamId === sid);
     const accShots = shots.filter((s) => !s.isAbove34Pct).length;
+    const hitShots = shots.filter((s) => s.didHit);
+    const hsPct = pct(hitShots.filter((s) => s.wasHeadshot).length, hitShots.length);
     const open = b.duels.filter((d) => d.isOpeningDuel && (!sid || d.playerSteamId === sid));
     const openWins = open.filter((d) => d.won).length;
     const topPlayer = [...b.players].sort((a, c) => c.kills - a.kills)[0];
+
+    const adr = totalRounds > 0 ? totalDamage / totalRounds : 0;
+    const kastPct = pct(kastRounds, totalRounds);
+    const denomRounds = Math.max(1, totalRounds);
+    const kpr = kills / denomRounds;
+    const dpr = deaths / denomRounds;
+    const apr = assists / denomRounds;
+    const impact = 2.13 * kpr + 0.42 * apr - 0.41;
+    const hltvRating = Math.max(
+      0.1,
+      0.0073 * kastPct + 0.3591 * kpr - 0.5329 * dpr + 0.2372 * impact + 0.0032 * adr + 0.1587
+    );
+    const grade =
+      hltvRating >= 1.3 ? 'S' :
+      hltvRating >= 1.12 ? 'A' :
+      hltvRating >= 0.95 ? 'B' :
+      hltvRating >= 0.8 ? 'C' : 'D';
 
     return {
       match: b.match,
       kills,
       deaths,
       assists,
-      adr: totalRounds > 0 ? totalDamage / totalRounds : 0,
-      kastPct: pct(kastRounds, totalRounds),
+      adr,
+      kastPct,
       kastRounds,
       totalRounds,
       kdRatio: deaths === 0 ? kills : kills / deaths,
+      headshotPct: hsPct,
+      hltvRating,
+      grade,
+      clutchesWon,
       counterStrafePct: pct(accShots, shots.length),
       accurateFirstShots: accShots,
       totalFirstShots: shots.length,
